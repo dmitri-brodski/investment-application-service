@@ -16,9 +16,15 @@ public interface Applications {
 
     Optional<Details> find(Actor actor, UUID id);
 
+    DecisionResult recordDecision(Actor actor, UUID applicationId, Vote vote);
+
     enum Currency { EUR, USD }
 
     enum Status { PENDING, APPROVED, REJECTED }
+
+    enum Outcome { APPROVE, REJECT }
+
+    enum ResolutionReason { REVIEW_EXPIRED }
 
     enum Role { REQUESTER, APPROVER }
 
@@ -36,7 +42,24 @@ public interface Applications {
                    BigInteger requiredApprovals, long approvalCount, Instant createdAt, Instant reviewDeadline) {}
 
     record Details(Summary application, String description, UUID categoryId, String categoryName,
-                   UUID costCenterId, String costCenterName, int reviewPeriodDays) {}
+                   UUID costCenterId, String costCenterName, int reviewPeriodDays, List<Decision> decisions,
+                   ResolutionReason resolutionReason) {
+        public Details {
+            decisions = List.copyOf(decisions);
+        }
+    }
+
+    record Vote(Outcome outcome, String comment) {}
+
+    record Decision(UUID id, UUID approverId, Outcome outcome, String comment, Instant recordedAt) {}
+
+    sealed interface DecisionResult permits RecordedDecision, DecisionFailure {}
+
+    record RecordedDecision(Decision decision, Status applicationStatus, boolean replay) implements DecisionResult {}
+
+    enum DecisionFailure implements DecisionResult {
+        APPLICATION_NOT_FOUND, DECISION_ALREADY_RECORDED, APPLICATION_ALREADY_FINAL
+    }
 
     record Page(List<Summary> items, int page, int size, long totalElements, long totalPages) {
         public Page {
@@ -58,4 +81,6 @@ public interface Applications {
     }
 
     class SubmissionForbidden extends RuntimeException {}
+
+    class DecisionForbidden extends RuntimeException {}
 }

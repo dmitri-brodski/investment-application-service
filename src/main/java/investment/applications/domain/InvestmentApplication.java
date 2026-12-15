@@ -2,6 +2,8 @@ package investment.applications.domain;
 
 import investment.applications.Applications.Currency;
 import investment.applications.Applications.InvalidInput;
+import investment.applications.Applications.Outcome;
+import investment.applications.Applications.ResolutionReason;
 import investment.applications.Applications.Status;
 import investment.applications.Applications.Submission;
 import java.math.BigDecimal;
@@ -16,7 +18,7 @@ import java.util.UUID;
 public record InvestmentApplication(UUID id, UUID requesterId, String title, String description,
                                     BigDecimal amount, Currency currency, UUID categoryId, UUID costCenterId,
                                     BigDecimal appliedRate, BigInteger requiredApprovals, Status status,
-                                    Instant createdAt, Instant reviewDeadline) {
+                                    Instant createdAt, Instant reviewDeadline, ResolutionReason resolutionReason) {
     public static final int REVIEW_PERIOD_DAYS = 7;
 
     private static final BigDecimal EUR_APPROVAL_THRESHOLD = new BigDecimal("1000");
@@ -32,7 +34,18 @@ public record InvestmentApplication(UUID id, UUID requesterId, String title, Str
         Instant createdAt = submittedAt.truncatedTo(ChronoUnit.MICROS);
         return new InvestmentApplication(UUID.randomUUID(), requesterId, submission.title(), submission.description(),
                 submission.amount(), submission.currency(), submission.categoryId(), submission.costCenterId(), rate,
-                requiredApprovals, Status.PENDING, createdAt, createdAt.plus(REVIEW_PERIOD_DAYS, ChronoUnit.DAYS));
+                requiredApprovals, Status.PENDING, createdAt, createdAt.plus(REVIEW_PERIOD_DAYS, ChronoUnit.DAYS), null);
+    }
+
+    public boolean reviewExpiredAt(Instant now) {
+        return !now.isBefore(reviewDeadline);
+    }
+
+    public Status statusAfter(Outcome outcome, long approvalCount) {
+        if (outcome == Outcome.REJECT) {
+            return Status.REJECTED;
+        }
+        return BigInteger.valueOf(approvalCount).compareTo(requiredApprovals) >= 0 ? Status.APPROVED : Status.PENDING;
     }
 
     private static void validate(Submission submission) {

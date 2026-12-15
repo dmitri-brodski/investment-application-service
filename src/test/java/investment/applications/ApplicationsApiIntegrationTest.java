@@ -5,8 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import investment.applications.Applications.Actor;
 import investment.applications.Applications.Currency;
+import investment.applications.Applications.Outcome;
+import investment.applications.Applications.RecordedDecision;
 import investment.applications.Applications.Role;
+import investment.applications.Applications.Status;
 import investment.applications.Applications.Submission;
+import investment.applications.Applications.Vote;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.URI;
@@ -28,6 +32,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -48,6 +53,9 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -70,6 +78,7 @@ class ApplicationsApiIntegrationTest {
     private static final Instant REVIEW_DEADLINE = Instant.parse("2026-04-04T15:00:00.123456Z");
     private static final String REQUESTER = basic("requester", "requester-demo");
     private static final String APPROVER = basic("approver", "approver-demo");
+    private static final String SECOND_APPROVER = basic("approver2", "approver2-demo");
 
     private static final String SCHEMA = "applications_test_" + UUID.randomUUID().toString().replace("-", "");
     private static TestDatabase database;
@@ -91,10 +100,13 @@ class ApplicationsApiIntegrationTest {
     @Autowired
     private TestClock clock;
 
+    @Autowired
+    private PlatformTransactionManager transactions;
+
     @BeforeEach
     void resetApplications() {
         assertThat(jdbc.queryForObject("SELECT current_schema()", String.class)).isEqualTo(SCHEMA);
-        jdbc.execute("TRUNCATE application_outbox, applications");
+        jdbc.execute("TRUNCATE application_decisions, application_outbox, applications");
         clock.now = CLOCK_INSTANT;
     }
 
@@ -344,6 +356,290 @@ class ApplicationsApiIntegrationTest {
         assertThat(unsupportedMethod.headers().firstValue("Allow")).hasValueSatisfying(
                 allow -> assertThat(allow).contains("GET", "POST"));
         assertTablesEmpty();
+    }
+
+    @Test
+    void settlesOnlyAfterDistinctApprovalsAndReplaysWithTheCurrentStatus() throws Exception {
+        UUID id = submitForVotes("1000.01");
+        clock.now = CREATED_AT.plusSeconds(5);
+        var first = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 201, APPROVER_ID, "APPROVE",
+                "PENDING", clock.now);
+        assertThat(first.get("comment").isNull()).isTrue();
+        assertThat(assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":null}"), 200, APPROVER_ID,
+                "APPROVE", "PENDING", clock.now)).isEqualTo(first);
+        assertCode(vote(id, APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":\"\"}"), 409, "DECISION_ALREADY_RECORDED");
+        assertCode(vote(id, APPROVER, "{\"outcome\":\"REJECT\"}"), 409, "DECISION_ALREADY_RECORDED");
+        assertThat(finalizationCount(id)).isZero();
+        assertThat(getJson(PATH + "?status=PENDING", REQUESTER).get("items").get(0).get("approvalCount").asLong())
+                .isEqualTo(1);
+
+        clock.now = CREATED_AT.plusSeconds(10);
+        var second = assertDecision(vote(id, SECOND_APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":\"Confirmed\"}"),
+                201, SECOND_APPROVER_ID, "APPROVE", "APPROVED", clock.now);
+        assertThat(second.get("comment").asString()).isEqualTo("Confirmed");
+        var replay = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 200, APPROVER_ID, "APPROVE",
+                "APPROVED", CREATED_AT.plusSeconds(5));
+        assertThat(replay.get("id")).isEqualTo(first.get("id"));
+        assertCode(vote(id, SECOND_APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":\"confirmed\"}"),
+                409, "DECISION_ALREADY_RECORDED");
+
+        var details = getJson(PATH + "/" + id, REQUESTER);
+        assertThat(details.get("approvalCount").asLong()).isEqualTo(2);
+        assertThat(details.get("decisions").size()).isEqualTo(2);
+        assertThat(details.get("decisions").get(0).get("id")).isEqualTo(first.get("id"));
+        assertThat(details.get("decisions").get(1).get("id")).isEqualTo(second.get("id"));
+        assertThat(details.get("decisions").get(1).propertyNames())
+                .containsExactlyInAnyOrder("id", "approverId", "outcome", "comment", "recordedAt");
+        assertFinalization(id, "APPROVED", null, clock.now, 2);
+
+        assertThatThrownBy(() -> jdbc.update("""
+                INSERT INTO application_decisions (id, application_id, approver_id, outcome, recorded_at)
+                VALUES (?, ?, ?, 'APPROVE', ?)
+                """, UUID.randomUUID(), id, APPROVER_ID, Timestamp.from(clock.now)))
+                .rootCause().isInstanceOfSatisfying(SQLException.class, error -> {
+                    assertThat(error.getSQLState()).isEqualTo("23505");
+                    assertThat(error.getMessage()).contains("application_decisions_unique_approver");
+                });
+    }
+
+    @Test
+    void rejectsImmediatelyAndSortsDecisionsWithEqualRecordingTimesById() throws Exception {
+        UUID id = submitForVotes("9000.01");
+        clock.now = CREATED_AT.plusSeconds(5);
+        var approval = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 201, APPROVER_ID, "APPROVE",
+                "PENDING", clock.now);
+        var rejection = assertDecision(vote(id, SECOND_APPROVER, "{\"outcome\":\"REJECT\"}"), 201, SECOND_APPROVER_ID,
+                "REJECT", "REJECTED", clock.now);
+        var details = getJson(PATH + "/" + id, APPROVER);
+        assertThat(details.get("approvalCount").asLong()).isEqualTo(1);
+        var expectedIds = List.of(approval.get("id").asString(), rejection.get("id").asString()).stream().sorted()
+                .toList();
+        var historyIds = new ArrayList<String>();
+        details.get("decisions").forEach(decision -> historyIds.add(decision.get("id").asString()));
+        assertThat(historyIds).containsExactlyElementsOf(expectedIds);
+        assertFinalization(id, "REJECTED", null, clock.now, 2);
+    }
+
+    @Test
+    void checksReplaysFirstAndCommitsExpiryOnTheFirstLateNewVote() throws Exception {
+        UUID id = submitForVotes("1000.01");
+        clock.now = REVIEW_DEADLINE.minusNanos(1);
+        var original = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 201, APPROVER_ID, "APPROVE",
+                "PENDING", REVIEW_DEADLINE.minusNanos(1000));
+
+        clock.now = REVIEW_DEADLINE;
+        var replay = vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}");
+        assertThat(replay.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(replay.body())).isEqualTo(original);
+        assertCode(vote(id, APPROVER, "{\"outcome\":\"REJECT\"}"), 409, "DECISION_ALREADY_RECORDED");
+        assertThat(finalizationCount(id)).isZero();
+
+        assertCode(vote(id, SECOND_APPROVER, "{\"outcome\":\"APPROVE\"}"), 409, "APPLICATION_ALREADY_FINAL");
+        var expired = getJson(PATH + "/" + id, REQUESTER);
+        assertThat(expired.get("status").asString()).isEqualTo("REJECTED");
+        assertThat(expired.get("resolutionReason").asString()).isEqualTo("REVIEW_EXPIRED");
+        assertThat(expired.get("resolutionMessage").asString())
+                .isEqualTo("The review was not completed in time. You can submit a new application.");
+        var finalReplay = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 200, APPROVER_ID, "APPROVE",
+                "REJECTED", REVIEW_DEADLINE.minusNanos(1000));
+        assertThat(finalReplay.get("id")).isEqualTo(original.get("id"));
+        assertFinalization(id, "REJECTED", "REVIEW_EXPIRED", REVIEW_DEADLINE, 1);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"APPROVE, REJECT, APPROVED", "REJECT, APPROVE, REJECTED"})
+    void competingVotesObserveTheWinnerAfterWaitingForTheRow(Outcome first, Outcome waiting, Status finalStatus)
+            throws Exception {
+        UUID id = submitForVotes("1000.00");
+        clock.now = CREATED_AT.plusSeconds(10);
+        var secondRequest = voteRequest(id.toString(), SECOND_APPROVER, "{\"outcome\":\"" + waiting + "\"}");
+        var pending = readCommitted().execute(transaction -> {
+            holdApplicationLock(id);
+            var response = client.sendAsync(secondRequest, HttpResponse.BodyHandlers.ofString());
+            awaitWaitingVote();
+            assertThat(response.isDone()).isFalse();
+            assertThat(applications.recordDecision(new Actor(APPROVER_ID, Role.APPROVER), id, new Vote(first, null)))
+                    .isInstanceOfSatisfying(RecordedDecision.class, recorded -> {
+                        assertThat(recorded.applicationStatus()).isEqualTo(finalStatus);
+                        assertThat(recorded.replay()).isFalse();
+                    });
+            return response;
+        });
+
+        assertCode(pending.get(10, TimeUnit.SECONDS), 409, "APPLICATION_ALREADY_FINAL");
+        assertThat(jdbc.queryForObject("SELECT outcome FROM application_decisions WHERE application_id = ?",
+                String.class, id)).isEqualTo(first.name());
+        assertFinalization(id, finalStatus.name(), null, clock.now, 1);
+    }
+
+    @Test
+    void evaluatesCutoffAfterWaitingForTheRow() throws Exception {
+        UUID id = submitForVotes("1000.00");
+        clock.now = REVIEW_DEADLINE.minusSeconds(1);
+        var request = voteRequest(id.toString(), APPROVER, "{\"outcome\":\"APPROVE\"}");
+        var pending = readCommitted().execute(transaction -> {
+            holdApplicationLock(id);
+            var response = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+            awaitWaitingVote();
+            assertThat(response.isDone()).isFalse();
+            clock.now = REVIEW_DEADLINE.plusSeconds(1);
+            return response;
+        });
+
+        assertCode(pending.get(10, TimeUnit.SECONDS), 409, "APPLICATION_ALREADY_FINAL");
+        assertFinalization(id, "REJECTED", "REVIEW_EXPIRED", clock.now, 0);
+    }
+
+    @Test
+    void rollsBackTheVoteAndTerminalStatusWhenTheOutboxRejectsFinalization() throws Exception {
+        UUID id = submitForVotes("1000.00");
+        jdbc.execute("""
+                ALTER TABLE application_outbox ADD CONSTRAINT test_reject_finalization
+                CHECK (event_type <> 'APPLICATION_FINALIZED') NOT VALID
+                """);
+        try {
+            assertThatThrownBy(() -> applications.recordDecision(new Actor(APPROVER_ID, Role.APPROVER), id,
+                    new Vote(Outcome.APPROVE, "Private comment")))
+                    .rootCause().isInstanceOfSatisfying(SQLException.class, error -> {
+                        assertThat(error.getSQLState()).isEqualTo("23514");
+                        assertThat(error.getMessage()).contains("test_reject_finalization");
+                    });
+            assertThat(jdbc.queryForObject("SELECT status FROM applications WHERE id = ?", String.class, id))
+                    .isEqualTo("PENDING");
+            assertThat(decisionCount(id)).isZero();
+            assertThat(finalizationCount(id)).isZero();
+        } finally {
+            jdbc.execute("ALTER TABLE application_outbox DROP CONSTRAINT test_reject_finalization");
+        }
+        assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":\"Private comment\"}"),
+                201, APPROVER_ID, "APPROVE", "APPROVED", CREATED_AT);
+        assertFinalization(id, "APPROVED", null, CREATED_AT, 1);
+    }
+
+    @Test
+    void enforcesDecisionAuthenticationRoleCsrfAndValidation() throws Exception {
+        UUID id = submitForVotes("1000.00");
+        String path = PATH + "/" + id + "/decisions";
+        String approve = "{\"outcome\":\"APPROVE\"}";
+        assertBasicChallenge(send(request(path).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(approve))));
+        assertCode(vote(id, REQUESTER, approve), 403, "FORBIDDEN");
+        assertCode(vote(id, REQUESTER, "{"), 403, "FORBIDDEN");
+        assertCode(send(request(path).header("Authorization", APPROVER).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(approve))), 403, "CSRF_INVALID");
+        assertCode(vote(UUID.randomUUID(), APPROVER, approve), 404, "APPLICATION_NOT_FOUND");
+        assertValidation(client.send(voteRequest("invalid", APPROVER, approve), HttpResponse.BodyHandlers.ofString()),
+                "id");
+        assertValidation(vote(id, APPROVER, "{\"outcome\":\"approve\"}"), "outcome");
+        assertValidation(vote(id, APPROVER, "{\"outcome\":0}"), "outcome");
+        assertValidation(vote(id, APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":3}"), "comment");
+        assertValidation(vote(id, APPROVER, "{\"comment\":\"invalid\\u0000text\"}"), "outcome", "comment");
+        var token = token(APPROVER);
+        assertCode(send(request(path).header("Authorization", APPROVER).header("Content-Type", "application/json")
+                .header("Cookie", token.cookie()).header(token.header(), "invalid")
+                .POST(HttpRequest.BodyPublishers.ofString(approve))), 403, "CSRF_INVALID");
+        assertThat(send(request(path).header("Authorization", APPROVER).header("Content-Type", "text/plain")
+                .header("Cookie", token.cookie()).header(token.header(), token.value())
+                .POST(HttpRequest.BodyPublishers.ofString(approve))).statusCode()).isEqualTo(415);
+        assertThat(finalizationCount(id)).isZero();
+        assertThat(decisionCount(id)).isZero();
+    }
+
+    private UUID submitForVotes(String amount) throws Exception {
+        var result = submit(REQUESTER, body("Vote fixture", amount, "EUR", EQUIPMENT, OPERATIONS));
+        assertThat(result.statusCode()).withFailMessage(result.body()).isEqualTo(201);
+        return UUID.fromString(json.readTree(result.body()).get("id").asString());
+    }
+
+    private HttpResponse<String> vote(UUID id, String authorization, String body) throws Exception {
+        return client.send(voteRequest(id.toString(), authorization, body), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpRequest voteRequest(String id, String authorization, String body) throws Exception {
+        var token = token(authorization);
+        return request(PATH + "/" + id + "/decisions").header("Authorization", authorization)
+                .header("Content-Type", "application/json").header("Cookie", token.cookie())
+                .header(token.header(), token.value()).POST(HttpRequest.BodyPublishers.ofString(body)).build();
+    }
+
+    private JsonNode assertDecision(HttpResponse<String> response, int httpStatus, UUID approverId, String outcome,
+                                    String applicationStatus, Instant recordedAt) {
+        assertThat(response.statusCode()).withFailMessage(response.body()).isEqualTo(httpStatus);
+        var body = json.readTree(response.body());
+        assertThat(UUID.fromString(body.get("id").asString())).isNotNull();
+        assertThat(body.get("approverId").asString()).isEqualTo(approverId.toString());
+        assertThat(body.get("outcome").asString()).isEqualTo(outcome);
+        assertThat(body.get("applicationStatus").asString()).isEqualTo(applicationStatus);
+        assertThat(Instant.parse(body.get("recordedAt").asString())).isEqualTo(recordedAt);
+        return body;
+    }
+
+    private void assertFinalization(UUID id, String status, String reason, Instant time, long decisionCount) {
+        var application = jdbc.queryForMap("SELECT status, resolution_reason FROM applications WHERE id = ?", id);
+        assertThat(application.get("status")).isEqualTo(status);
+        assertThat(application.get("resolution_reason")).isEqualTo(reason);
+        assertThat(decisionCount(id)).isEqualTo(decisionCount);
+        assertThat(finalizationCount(id)).isEqualTo(1);
+        var event = jdbc.queryForMap("""
+                SELECT event_id, occurred_at, schema_version, published_at, payload::text AS payload
+                FROM application_outbox WHERE application_id = ? AND event_type = 'APPLICATION_FINALIZED'
+                """, id);
+        assertThat(event.get("schema_version")).isEqualTo(1);
+        assertThat(event.get("published_at")).isNull();
+        assertThat(((Timestamp) event.get("occurred_at")).toInstant()).isEqualTo(time);
+        var expected = json.createObjectNode()
+                .put("eventId", event.get("event_id").toString())
+                .put("eventType", "APPLICATION_FINALIZED").put("schemaVersion", 1)
+                .put("applicationId", id.toString()).put("requesterId", REQUESTER_ID.toString())
+                .put("occurredAt", time.toString()).put("status", status);
+        if (reason != null) {
+            expected.put("resolutionReason", reason);
+        }
+        assertThat(json.readTree((String) event.get("payload"))).isEqualTo(expected);
+    }
+
+    private long finalizationCount(UUID id) {
+        return jdbc.queryForObject("""
+                SELECT count(*) FROM application_outbox WHERE application_id = ? AND event_type = 'APPLICATION_FINALIZED'
+                """, Long.class, id);
+    }
+
+    private long decisionCount(UUID id) {
+        return jdbc.queryForObject("SELECT count(*) FROM application_decisions WHERE application_id = ?", Long.class, id);
+    }
+
+    private TransactionTemplate readCommitted() {
+        var template = new TransactionTemplate(transactions);
+        template.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        return template;
+    }
+
+    private void holdApplicationLock(UUID id) {
+        assertThat(jdbc.queryForObject("SELECT id FROM applications WHERE id = ? FOR UPDATE", UUID.class, id))
+                .isEqualTo(id);
+    }
+
+    private void awaitWaitingVote() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        do {
+            jdbc.execute("SELECT pg_stat_clear_snapshot()");
+            if (Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT FROM pg_stat_activity
+                        WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                          AND wait_event_type = 'Lock' AND query ILIKE '%from applications%for %update%'
+                    )
+                    """, Boolean.class))) {
+                return;
+            }
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Interrupted while checking PostgreSQL lock wait", error);
+            }
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("The competing vote never waited on the PostgreSQL application lock");
     }
 
     private HttpResponse<String> submit(String authorization, String body) throws Exception {

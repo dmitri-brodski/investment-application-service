@@ -5,6 +5,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.AuthenticationTrustResolverImpl;
 import org.springframework.security.authentication.InsufficientAuthenticationException;
@@ -54,6 +55,7 @@ class ApiSecurityConfiguration {
                         .accessDeniedHandler((request, response, denied) -> writeForbidden(response, "FORBIDDEN")))
                 .authorizeHttpRequests(requests -> requests
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/applications/{id}/decisions").hasRole("APPROVER")
                         .anyRequest().hasAnyRole("REQUESTER", "APPROVER"))
                 .build();
     }

@@ -3,15 +3,22 @@ package investment.applications.controller;
 import investment.applications.Applications;
 import investment.applications.Applications.Actor;
 import investment.applications.Applications.Currency;
+import investment.applications.Applications.DecisionFailure;
+import investment.applications.Applications.DecisionForbidden;
 import investment.applications.Applications.InvalidInput;
+import investment.applications.Applications.Outcome;
+import investment.applications.Applications.RecordedDecision;
 import investment.applications.Applications.Role;
 import investment.applications.Applications.Status;
 import investment.applications.Applications.Submission;
 import investment.applications.Applications.SubmissionForbidden;
+import investment.applications.Applications.Vote;
 import investment.applications.controller.dto.ApplicationDetailsResponse;
 import investment.applications.controller.dto.ApplicationError;
 import investment.applications.controller.dto.ApplicationResponse;
 import investment.applications.controller.dto.ApplicationsPageResponse;
+import investment.applications.controller.dto.DecisionRequest;
+import investment.applications.controller.dto.DecisionResponse;
 import investment.applications.controller.dto.SubmissionRequest;
 import investment.security.DemoAccountPrincipal;
 import java.net.URI;
@@ -55,6 +62,31 @@ class ApplicationController {
         return ResponseEntity.created(URI.create(PATH + "/" + response.id())).body(response);
     }
 
+    @PostMapping(path = "/{id}/decisions", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<?> recordDecision(@AuthenticationPrincipal DemoAccountPrincipal principal,
+                                     @PathVariable ApplicationId id, @RequestBody DecisionRequest request) {
+        if (request.comment() != null && !request.comment().isNull() && !request.comment().isString()) {
+            throw new InvalidInput(Map.of("comment", "Must be a string or null"));
+        }
+        String comment = request.comment() == null || request.comment().isNull() ? null : request.comment().asString();
+        Outcome outcome = switch (request.outcome()) {
+            case "APPROVE" -> Outcome.APPROVE;
+            case "REJECT" -> Outcome.REJECT;
+            case null, default -> null;
+        };
+        var result = applications.recordDecision(actor(principal), id.value(), new Vote(outcome, comment));
+        return switch (result) {
+            case RecordedDecision recorded ->
+                    ResponseEntity.status(recorded.replay() ? HttpStatus.OK : HttpStatus.CREATED)
+                            .body(DecisionResponse.from(recorded));
+            case DecisionFailure failure -> switch (failure) {
+                case APPLICATION_NOT_FOUND -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(NOT_FOUND);
+                case DECISION_ALREADY_RECORDED -> conflict(failure, "A different decision has already been recorded");
+                case APPLICATION_ALREADY_FINAL -> conflict(failure, "The application is already final");
+            };
+        };
+    }
+
     @GetMapping
     ApplicationsPageResponse list(@AuthenticationPrincipal DemoAccountPrincipal principal,
                                   @RequestParam(required = false) Status status,
@@ -92,13 +124,17 @@ class ApplicationController {
                 return new ApplicationError.Validation(Map.of(field, "Invalid value"));
             }
         }
-        return new ApplicationError.Validation(Map.of("body", "Must be a valid JSON submission"));
+        return new ApplicationError.Validation(Map.of("body", "Must be a valid JSON request"));
     }
 
-    @ExceptionHandler(SubmissionForbidden.class)
+    @ExceptionHandler({SubmissionForbidden.class, DecisionForbidden.class})
     @ResponseStatus(HttpStatus.FORBIDDEN)
     Map<String, String> forbidden() {
         return Map.of("code", "FORBIDDEN");
+    }
+
+    private static ResponseEntity<ApplicationError> conflict(DecisionFailure failure, String message) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(new ApplicationError(failure.name(), message));
     }
 
     private static Actor actor(DemoAccountPrincipal principal) {

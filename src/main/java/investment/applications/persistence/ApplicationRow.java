@@ -1,6 +1,7 @@
 package investment.applications.persistence;
 
 import investment.applications.Applications.Currency;
+import investment.applications.Applications.ResolutionReason;
 import investment.applications.Applications.Status;
 import investment.applications.domain.InvestmentApplication;
 import jakarta.persistence.Column;
@@ -44,6 +45,9 @@ class ApplicationRow {
     @Enumerated(EnumType.STRING)
     private Status status;
 
+    @Enumerated(EnumType.STRING)
+    private ResolutionReason resolutionReason;
+
     private Instant createdAt;
     private Instant reviewDeadline;
 
@@ -59,12 +63,18 @@ class ApplicationRow {
         appliedRate = application.appliedRate();
         requiredApprovals = application.requiredApprovals();
         status = application.status();
+        resolutionReason = application.resolutionReason();
         createdAt = application.createdAt();
         reviewDeadline = application.reviewDeadline();
     }
 
+    void finalizeReview(Status finalStatus, ResolutionReason reason) {
+        status = finalStatus;
+        resolutionReason = reason;
+    }
+
     InvestmentApplication toDomain() {
         return new InvestmentApplication(id, requesterId, title, description, amount, currency, categoryId,
-                costCenterId, appliedRate, requiredApprovals, status, createdAt, reviewDeadline);
+                costCenterId, appliedRate, requiredApprovals, status, createdAt, reviewDeadline, resolutionReason);
     }
 }
