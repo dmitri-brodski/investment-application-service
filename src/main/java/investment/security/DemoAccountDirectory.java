@@ -10,7 +10,7 @@ import java.util.stream.Collectors;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 
-public final class DemoAccountDirectory implements UserDetailsService {
+public final class DemoAccountDirectory implements UserDetailsService, ApproverDirectory {
     private static final Pattern BCRYPT_HASH =
             Pattern.compile("\\{bcrypt}\\$2[aby]\\$(0[4-9]|[12][0-9]|3[01])\\$[./A-Za-z0-9]{53}");
 
@@ -52,6 +52,7 @@ public final class DemoAccountDirectory implements UserDetailsService {
         return new DemoAccountPrincipal(account.id(), account.username(), account.passwordHash(), account.roles().getFirst());
     }
 
+    @Override
     public Set<UUID> enabledApproverIds() {
         return accounts.values().stream()
                 .filter(account -> account.roles().getFirst() == DemoAccountPrincipal.Role.APPROVER)
