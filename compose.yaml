@@ -1,12 +1,27 @@
 services:
+  app:
+    build: .
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      DATABASE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-investment}
+      POSTGRES_USER: ${POSTGRES_USER:-investment}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-investment}
+      DEMO_REQUESTER_PASSWORD_HASH:
+      DEMO_APPROVER_PASSWORD_HASH:
+      DEMO_SECOND_APPROVER_PASSWORD_HASH:
+      INVESTMENT_APPLICATIONS_EXPIRY_SCANDELAY:
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   postgres:
     image: postgres:17.2
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-investment}
       POSTGRES_USER: ${POSTGRES_USER:-investment}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-investment}
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 2s

@@ -1,5 +1,10 @@
 package investment.notifications.controller;
 
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import investment.notifications.Notifications;
 import investment.notifications.controller.dto.NotificationsPageResponse;
 import investment.notifications.controller.dto.ReadNotificationRequest;
@@ -33,8 +38,12 @@ class NotificationsController {
 
     private final Notifications notifications;
 
+    @Operation(summary = "Lists the caller’s private inbox",
+            description = "Both roles. Listing messages preserves their read state.")
+    @ApiResponse(responseCode = "200", description = "A page of messages.",
+            content = @Content(schema = @Schema(implementation = NotificationsPageResponse.class)))
     @GetMapping
-    ResponseEntity<?> list(@AuthenticationPrincipal DemoAccountPrincipal principal,
+    ResponseEntity<?> list(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal,
                            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
         var fields = new LinkedHashMap<String, String>();
         if (page < 0) {
@@ -49,9 +58,12 @@ class NotificationsController {
         return ResponseEntity.ok(NotificationsPageResponse.from(notifications.list(principal.accountId(), page, size)));
     }
 
+    @Operation(summary = "Marks a message in the caller’s inbox as read",
+            description = "Both roles. Repeated requests preserve the first read timestamp.")
+    @ApiResponse(responseCode = "204", description = "Read state recorded or unchanged.", content = @Content)
     @PatchMapping(path = "/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
-    ResponseEntity<?> markRead(@AuthenticationPrincipal DemoAccountPrincipal principal,
-                               @PathVariable NotificationId id, @RequestBody ReadNotificationRequest request) {
+    ResponseEntity<?> markRead(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal,
+                               @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable NotificationId id, @RequestBody ReadNotificationRequest request) {
         if (request.read() == null || !request.read().isBoolean() || !request.read().booleanValue()) {
             return ResponseEntity.badRequest().body(new ValidationError(Map.of("read", "Must be true")));
         }

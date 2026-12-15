@@ -1,5 +1,11 @@
 package investment.applications.controller;
 
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import investment.applications.Applications;
 import investment.applications.Applications.Actor;
 import investment.applications.Applications.Currency;
@@ -53,8 +59,14 @@ class ApplicationController {
 
     private final Applications applications;
 
+    @Operation(summary = "Submits an investment application",
+            description = "Requester only. An application begins pending with a seven-day review period.")
+    @ApiResponse(responseCode = "201", description = "Application created.",
+            headers = @Header(name = "Location", description = "Relative URI of the new application",
+                    schema = @Schema(type = "string", format = "uri-reference")),
+            content = @Content(schema = @Schema(implementation = ApplicationResponse.class)))
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
-    ResponseEntity<ApplicationResponse> submit(@AuthenticationPrincipal DemoAccountPrincipal principal,
+    ResponseEntity<ApplicationResponse> submit(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal,
                                                @RequestBody SubmissionRequest request) {
         var submission = new Submission(request.title(), request.description(), request.amount(),
                 parseCurrency(request.currency()), parseId(request.categoryId()), parseId(request.costCenterId()));
@@ -62,9 +74,15 @@ class ApplicationController {
         return ResponseEntity.created(URI.create(PATH + "/" + response.id())).body(response);
     }
 
+    @Operation(summary = "Records an approver vote",
+            description = "Approver only. An exact replay returns the stored decision and the current application status.")
+    @ApiResponse(responseCode = "201", description = "New decision recorded.",
+            content = @Content(schema = @Schema(implementation = DecisionResponse.class)))
+    @ApiResponse(responseCode = "200", description = "Stored decision returned on exact replay.",
+            content = @Content(schema = @Schema(implementation = DecisionResponse.class)))
     @PostMapping(path = "/{id}/decisions", consumes = MediaType.APPLICATION_JSON_VALUE)
-    ResponseEntity<?> recordDecision(@AuthenticationPrincipal DemoAccountPrincipal principal,
-                                     @PathVariable ApplicationId id, @RequestBody DecisionRequest request) {
+    ResponseEntity<?> recordDecision(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal,
+                                     @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable ApplicationId id, @RequestBody DecisionRequest request) {
         if (request.comment() != null && !request.comment().isNull() && !request.comment().isString()) {
             throw new InvalidInput(Map.of("comment", "Must be a string or null"));
         }
@@ -87,16 +105,22 @@ class ApplicationController {
         };
     }
 
+    @Operation(summary = "Lists visible applications",
+            description = "Requesters see their own applications. Approvers see all applications.")
     @GetMapping
-    ApplicationsPageResponse list(@AuthenticationPrincipal DemoAccountPrincipal principal,
+    ApplicationsPageResponse list(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal,
                                   @RequestParam(required = false) Status status,
                                   @RequestParam(defaultValue = "0") int page,
                                   @RequestParam(defaultValue = "20") int size) {
         return ApplicationsPageResponse.from(applications.list(actor(principal), status, page, size));
     }
 
+    @Operation(summary = "Gets an application and its decision history",
+            description = "Requesters see their own applications. Approvers see any application.")
+    @ApiResponse(responseCode = "200", description = "Application and decision history.",
+            content = @Content(schema = @Schema(implementation = ApplicationDetailsResponse.class)))
     @GetMapping("/{id}")
-    ResponseEntity<?> find(@AuthenticationPrincipal DemoAccountPrincipal principal, @PathVariable ApplicationId id) {
+    ResponseEntity<?> find(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal, @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable ApplicationId id) {
         return applications.find(actor(principal), id.value())
                 .<ResponseEntity<?>>map(details -> ResponseEntity.ok(ApplicationDetailsResponse.from(details)))
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(NOT_FOUND));

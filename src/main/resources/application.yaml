@@ -12,6 +12,10 @@ spring:
   liquibase:
     change-log: classpath:db/changelog/db.changelog-master.yaml
 
+springdoc:
+  paths-to-match: /api/v1/**
+  override-with-generic-response: false
+
 logging:
   pattern:
     level: "%5p %kvp"

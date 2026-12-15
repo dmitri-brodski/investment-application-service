@@ -25,6 +25,7 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-security")
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.springframework.boot:spring-boot-starter-liquibase")
+    implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.0")
     runtimeOnly("org.postgresql:postgresql")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
@@ -42,7 +43,7 @@ tasks.test {
     }
 }
 
-tasks.register<Test>("integrationTest") {
+val integrationTest = tasks.register<Test>("integrationTest") {
     description = "Runs integration tests against the configured PostgreSQL database."
     group = LifecycleBasePlugin.VERIFICATION_GROUP
     testClassesDirs = sourceSets.test.get().output.classesDirs
@@ -51,4 +52,11 @@ tasks.register<Test>("integrationTest") {
         includeTags("postgres")
     }
     shouldRunAfter(tasks.test)
+    // The test database is external to Gradle's input snapshot.
+    outputs.upToDateWhen { false }
+    outputs.cacheIf { false }
+}
+
+tasks.check {
+    dependsOn(integrationTest)
 }

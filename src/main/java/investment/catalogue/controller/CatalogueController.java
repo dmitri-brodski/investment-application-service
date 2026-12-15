@@ -1,5 +1,6 @@
 package investment.catalogue.controller;
 
+import io.swagger.v3.oas.annotations.Operation;
 import investment.catalogue.Catalogue;
 import investment.catalogue.controller.dto.CategoryResponse;
 import investment.catalogue.controller.dto.CostCenterResponse;
@@ -15,6 +16,8 @@ import org.springframework.web.bind.annotation.RestController;
 class CatalogueController {
     private final Catalogue catalogue;
 
+    @Operation(summary = "Lists the permitted category and cost center pairs",
+            description = "Both roles.")
     @GetMapping(path = "/api/v1/categories", produces = MediaType.APPLICATION_JSON_VALUE)
     List<CategoryResponse> listCategories() {
         return catalogue.listCategories().stream()
