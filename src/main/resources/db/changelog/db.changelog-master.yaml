@@ -1,0 +1,10 @@
+databaseChangeLog:
+  - include:
+      file: catalogue/001-create-catalogue.sql
+      relativeToChangelogFile: true
+  - include:
+      file: catalogue/002-seed-catalogue.sql
+      relativeToChangelogFile: true
+  - include:
+      file: catalogue/003-require-catalogue-names.sql
+      relativeToChangelogFile: true

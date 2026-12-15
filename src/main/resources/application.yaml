@@ -1,0 +1,32 @@
+spring:
+  application:
+    name: investment-application-service
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/investment}
+    username: ${POSTGRES_USER:investment}
+    password: ${POSTGRES_PASSWORD:investment}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+
+investment:
+  security:
+    accounts:
+      - id: 440f357d-15f4-4c68-a204-272433a1d0f8
+        username: requester
+        password-hash: '${DEMO_REQUESTER_PASSWORD_HASH:{bcrypt}$2y$10$21Z3f1mODxwOU.sDfL20muNQr8xRv2tRdIyBySkm5yud1mzyORHny}'
+        roles: [REQUESTER]
+      - id: 96adb7dd-6216-425d-aa04-252ca3335a70
+        username: approver
+        password-hash: '${DEMO_APPROVER_PASSWORD_HASH:{bcrypt}$2y$10$/fugPiAr2PT3q9xCupkbHenjdyF4kon5fRDjjAWxQkmzSGkY.M3E2}'
+        roles: [APPROVER]
+      - id: f728ed63-618e-4ac6-a9b2-440755c58979
+        username: approver2
+        password-hash: '${DEMO_SECOND_APPROVER_PASSWORD_HASH:{bcrypt}$2y$10$LPCiF8WRayfb8kVCC1SFbO/Ty0Q3/xOQzrCh/3eJ4kx8az9pihuPy}'
+        roles: [APPROVER]
