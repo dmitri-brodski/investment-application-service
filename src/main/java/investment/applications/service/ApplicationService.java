@@ -9,8 +9,8 @@ import investment.applications.domain.InvestmentApplication;
 import investment.applications.persistence.ApplicationStore;
 import investment.catalogue.Catalogue;
 import investment.security.ApproverDirectory;
-import java.time.Clock;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,6 +21,7 @@ import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -29,7 +30,7 @@ class ApplicationService implements Applications {
     private final Catalogue catalogue;
     private final ApproverDirectory approvers;
     private final ApplicationStore applications;
-    private final Clock clock;
+    private final InstantSource clock;
 
     @Override
     @Transactional
@@ -71,12 +72,7 @@ class ApplicationService implements Applications {
             return DecisionFailure.APPLICATION_ALREADY_FINAL;
         }
 
-        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        if (application.reviewExpiredAt(now)) {
-            finalizeReview(application, now, Status.REJECTED, ResolutionReason.REVIEW_EXPIRED);
-            return DecisionFailure.APPLICATION_ALREADY_FINAL;
-        }
-
+        Instant now = currentTime();
         var decision = new Decision(UUID.randomUUID(), actor.id(), vote.outcome(), vote.comment(), now);
         long approvalCount = vote.outcome() == Outcome.APPROVE ? applications.countApprovals(applicationId) + 1 : 0;
         var status = application.statusAfter(decision.outcome(), approvalCount);
@@ -85,6 +81,21 @@ class ApplicationService implements Applications {
             finalizeReview(application, now, status, null);
         }
         return new RecordedDecision(decision, status, false);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    boolean expireReview(UUID applicationId) {
+        var locked = applications.lock(applicationId);
+        if (locked.isEmpty() || locked.get().status() != Status.PENDING) {
+            return false;
+        }
+        var application = locked.get();
+        Instant now = currentTime();
+        if (!application.reviewExpiredAt(now)) {
+            return false;
+        }
+        finalizeReview(application, now, Status.REJECTED, ResolutionReason.REVIEW_EXPIRED);
+        return true;
     }
 
     @Override
@@ -134,6 +145,10 @@ class ApplicationService implements Applications {
         if (!errors.isEmpty()) {
             throw new InvalidInput(errors);
         }
+    }
+
+    private Instant currentTime() {
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
     }
 
     private void finalizeReview(InvestmentApplication application, Instant now, Status status, ResolutionReason reason) {

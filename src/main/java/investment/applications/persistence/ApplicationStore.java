@@ -33,6 +33,10 @@ public class ApplicationStore {
                 event.occurredAt(), event);
     }
 
+    public List<UUID> findDueReviewIds(Instant cutoff, int limit) {
+        return rows.findDueReviewIds(cutoff, limit);
+    }
+
     public Optional<InvestmentApplication> lock(UUID id) {
         var row = entityManager.find(ApplicationRow.class, id, LockModeType.PESSIMISTIC_WRITE);
         if (row == null) {

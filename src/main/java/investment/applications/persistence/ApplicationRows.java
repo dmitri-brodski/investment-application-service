@@ -1,5 +1,6 @@
 package investment.applications.persistence;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -13,6 +14,14 @@ interface ApplicationRows extends JpaRepository<ApplicationRow, UUID> {
             """;
 
     Optional<ApplicationRow> findByIdAndRequesterId(UUID id, UUID requesterId);
+
+    @Query(value = """
+            SELECT id FROM applications
+            WHERE status = 'PENDING' AND review_deadline <= :cutoff
+            ORDER BY review_deadline, id
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<UUID> findDueReviewIds(Instant cutoff, int limit);
 
     @Query(value = "SELECT count(*) FROM applications " + VISIBLE_FILTER, nativeQuery = true)
     long countVisible(UUID requesterId, String status);

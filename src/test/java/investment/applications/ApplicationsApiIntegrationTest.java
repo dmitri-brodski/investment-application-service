@@ -2,7 +2,9 @@ package investment.applications;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
+import investment.InvestmentApplicationService;
 import investment.applications.Applications.Actor;
 import investment.applications.Applications.Currency;
 import investment.applications.Applications.Outcome;
@@ -11,6 +13,7 @@ import investment.applications.Applications.Role;
 import investment.applications.Applications.Status;
 import investment.applications.Applications.Submission;
 import investment.applications.Applications.Vote;
+import investment.applications.persistence.ApplicationExpiryLease;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.URI;
@@ -21,29 +24,34 @@ import java.nio.charset.StandardCharsets;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Timestamp;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
+import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationContextInitializer;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -51,8 +59,10 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -61,9 +71,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @Tag("postgres")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "investment.applications.expiry.scan-delay=1d")
 @ContextConfiguration(initializers = ApplicationsApiIntegrationTest.IsolatedSchema.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@ExtendWith(OutputCaptureExtension.class)
 class ApplicationsApiIntegrationTest {
     private static final String PATH = "/api/v1/applications";
     private static final UUID REQUESTER_ID = UUID.fromString("440f357d-15f4-4c68-a204-272433a1d0f8");
@@ -98,16 +110,27 @@ class ApplicationsApiIntegrationTest {
     private Applications applications;
 
     @Autowired
+    private ApplicationExpiryLease expiryLease;
+
+    @Autowired
     private TestClock clock;
 
     @Autowired
     private PlatformTransactionManager transactions;
 
+    @Autowired
+    private ScheduledAnnotationBeanPostProcessor scheduledTasks;
+
+    @Autowired
+    private ApplicationContext context;
+
     @BeforeEach
     void resetApplications() {
         assertThat(jdbc.queryForObject("SELECT current_schema()", String.class)).isEqualTo(SCHEMA);
         jdbc.execute("TRUNCATE application_decisions, application_outbox, applications");
+        jdbc.execute("UPDATE application_expiry_lease SET owner_token = NULL, expires_at = NULL WHERE id = 1");
         clock.now = CLOCK_INSTANT;
+        clock.beforeRead = () -> {};
     }
 
     @AfterAll
@@ -421,19 +444,26 @@ class ApplicationsApiIntegrationTest {
     }
 
     @Test
-    void checksReplaysFirstAndCommitsExpiryOnTheFirstLateNewVote() throws Exception {
+    void lateVoteStaysPendingAndReplaysAfterScheduledExpiry() throws Exception {
         UUID id = submitForVotes("1000.01");
-        clock.now = REVIEW_DEADLINE.minusNanos(1);
-        var original = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 201, APPROVER_ID, "APPROVE",
-                "PENDING", REVIEW_DEADLINE.minusNanos(1000));
-
-        clock.now = REVIEW_DEADLINE;
+        clock.now = REVIEW_DEADLINE.plusSeconds(1);
+        var request = voteRequest(id.toString(), APPROVER, "{\"outcome\":\"APPROVE\"}");
+        var response = readCommitted().execute(transaction -> {
+            jdbc.queryForObject("SELECT id FROM application_expiry_lease WHERE id = 1 FOR UPDATE", Integer.class);
+            return client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).orTimeout(10, TimeUnit.SECONDS)
+                    .join();
+        });
+        var original = assertDecision(response, 201, APPROVER_ID, "APPROVE", "PENDING", clock.now);
         var replay = vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}");
         assertThat(replay.statusCode()).isEqualTo(200);
         assertThat(json.readTree(replay.body())).isEqualTo(original);
         assertCode(vote(id, APPROVER, "{\"outcome\":\"REJECT\"}"), 409, "DECISION_ALREADY_RECORDED");
         assertThat(finalizationCount(id)).isZero();
+        assertThat(storedStatus(id)).isEqualTo("PENDING");
+        assertThat(decisionCount(id)).isEqualTo(1);
 
+        clock.now = clock.now.plusSeconds(1);
+        runExpiryScan();
         assertCode(vote(id, SECOND_APPROVER, "{\"outcome\":\"APPROVE\"}"), 409, "APPLICATION_ALREADY_FINAL");
         var expired = getJson(PATH + "/" + id, REQUESTER);
         assertThat(expired.get("status").asString()).isEqualTo("REJECTED");
@@ -441,9 +471,259 @@ class ApplicationsApiIntegrationTest {
         assertThat(expired.get("resolutionMessage").asString())
                 .isEqualTo("The review was not completed in time. You can submit a new application.");
         var finalReplay = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 200, APPROVER_ID, "APPROVE",
-                "REJECTED", REVIEW_DEADLINE.minusNanos(1000));
+                "REJECTED", REVIEW_DEADLINE.plusSeconds(1));
         assertThat(finalReplay.get("id")).isEqualTo(original.get("id"));
-        assertFinalization(id, "REJECTED", "REVIEW_EXPIRED", REVIEW_DEADLINE, 1);
+        assertFinalization(id, "REJECTED", "REVIEW_EXPIRED", clock.now, 1);
+    }
+
+    @Test
+    void closesReviewsAtTheCutoffAndLeavesLaterReviewsPending(CapturedOutput output) throws Exception {
+        UUID due = submitForVotes("1000.00");
+        clock.now = CREATED_AT.plusSeconds(1);
+        UUID later = submitForVotes("1000.00");
+
+        clock.now = REVIEW_DEADLINE.minusNanos(1);
+        runExpiryScan();
+        assertThat(storedStatus(due)).isEqualTo("PENDING");
+        assertThat(finalizationCount(due)).isZero();
+        assertExpiryLogs(output);
+
+        clock.now = REVIEW_DEADLINE;
+        runExpiryScan();
+        runExpiryScan();
+        assertFinalization(due, "REJECTED", "REVIEW_EXPIRED", REVIEW_DEADLINE, 0);
+        assertThat(storedStatus(later)).isEqualTo("PENDING");
+        assertThat(finalizationCount(later)).isZero();
+
+        var expired = getJson(PATH + "/" + due, REQUESTER);
+        assertThat(expired.get("status").asString()).isEqualTo("REJECTED");
+        assertThat(expired.get("resolutionReason").asString()).isEqualTo("REVIEW_EXPIRED");
+        assertThat(expired.get("resolutionMessage").asString())
+                .isEqualTo("The review was not completed in time. You can submit a new application.");
+        assertCode(vote(due, APPROVER, "{\"outcome\":\"APPROVE\"}"), 409, "APPLICATION_ALREADY_FINAL");
+        assertThat(finalizationCount(due)).isEqualTo(1);
+        assertExpiryLogs(output, due);
+    }
+
+    @Test
+    void runsExpiryOnSuccessiveScheduledScansAgainstAnExistingSchema() throws Exception {
+        UUID existing = submitForVotes("1000.00");
+        long changesets = jdbc.queryForObject("SELECT count(*) FROM databasechangelog", Long.class);
+        try (var worker = startExpiryWorker("100ms")) {
+            var workerClock = worker.getBean(TestClock.class);
+            workerClock.now = REVIEW_DEADLINE;
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertFinalization(existing, "REJECTED", "REVIEW_EXPIRED", REVIEW_DEADLINE, 0));
+
+            clock.now = CREATED_AT.plusSeconds(1);
+            UUID later = submitForVotes("1000.00");
+            Instant laterDeadline = REVIEW_DEADLINE.plusSeconds(1);
+            workerClock.now = laterDeadline;
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertFinalization(later, "REJECTED", "REVIEW_EXPIRED", laterDeadline, 0));
+            assertFinalization(existing, "REJECTED", "REVIEW_EXPIRED", REVIEW_DEADLINE, 0);
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM databasechangelog", Long.class)).isEqualTo(changesets);
+    }
+
+    @Test
+    void productionUsesPostgresWallTimeForSubmissionVotingAndExpiry() {
+        try (var worker = startWorker("1d", InvestmentApplicationService.class)) {
+            var service = worker.getBean(Applications.class);
+            var workerTransactions = new TransactionTemplate(worker.getBean(PlatformTransactionManager.class));
+            var workerJdbc = worker.getBean(JdbcTemplate.class);
+            UUID id = workerTransactions.execute(transaction -> {
+                var transactionTime = workerJdbc.queryForObject("SELECT transaction_timestamp()", Timestamp.class)
+                        .toInstant();
+                await().until(() -> postgresWallTime(workerJdbc).isAfter(transactionTime));
+                Instant beforeSubmission = postgresWallTime(workerJdbc);
+                var submitted = service.submit(new Actor(REQUESTER_ID, Role.REQUESTER), new Submission(
+                        "Production clock", "Verify storage timestamps", new BigDecimal("1000.01"),
+                        Currency.EUR, EQUIPMENT, OPERATIONS));
+                assertThat(submitted.application().createdAt())
+                        .isBetween(beforeSubmission, postgresWallTime(workerJdbc));
+                assertThat(submitted.application().reviewDeadline())
+                        .isEqualTo(submitted.application().createdAt().plus(Duration.ofDays(7)));
+
+                Instant beforeVote = postgresWallTime(workerJdbc);
+                assertThat(service.recordDecision(new Actor(APPROVER_ID, Role.APPROVER), submitted.application().id(),
+                        new Vote(Outcome.APPROVE, null)))
+                        .isInstanceOfSatisfying(RecordedDecision.class, recorded ->
+                                assertThat(recorded.decision().recordedAt())
+                                        .isBetween(beforeVote, postgresWallTime(workerJdbc)));
+                return submitted.application().id();
+            });
+            jdbc.update("UPDATE applications SET review_deadline = clock_timestamp() - INTERVAL '1 second' WHERE id = ?",
+                    id);
+            Instant beforeExpiry = postgresWallTime(jdbc);
+            runExpiryScan(worker.getBean(ScheduledAnnotationBeanPostProcessor.class));
+            Instant expiryTime = jdbc.queryForObject("""
+                    SELECT occurred_at FROM application_outbox
+                    WHERE application_id = ? AND event_type = 'APPLICATION_FINALIZED'
+                    """, Timestamp.class, id).toInstant();
+            assertThat(expiryTime).isBetween(beforeExpiry, postgresWallTime(jdbc));
+            assertFinalization(id, "REJECTED", "REVIEW_EXPIRED", expiryTime, 1);
+        }
+    }
+
+    @Test
+    void competingInstanceSkipsAnOverlappingScanAndCanAcquireAfterRelease() throws Exception {
+        UUID due = submitForVotes("1000.00");
+        try (var worker = startExpiryWorker("1d")) {
+            worker.getBean(TestClock.class).now = REVIEW_DEADLINE;
+            var otherTasks = worker.getBean(ScheduledAnnotationBeanPostProcessor.class);
+            clock.now = REVIEW_DEADLINE;
+            var scan = readCommitted().execute(transaction -> {
+                holdApplicationLock(due);
+                var pending = CompletableFuture.runAsync(this::runExpiryScan);
+                awaitApplicationLockWait();
+                UUID owner = leaseOwner();
+                assertThat(owner).isNotNull();
+                assertThat(jdbc.queryForList("""
+                        SELECT id FROM application_expiry_lease WHERE id = 1 FOR UPDATE SKIP LOCKED
+                        """, Integer.class)).isEmpty();
+
+                CompletableFuture.runAsync(() -> runExpiryScan(otherTasks)).orTimeout(3, TimeUnit.SECONDS).join();
+                assertThat(pending.isDone()).isFalse();
+                assertThat(leaseOwner()).isEqualTo(owner);
+                assertThat(storedStatus(due)).isEqualTo("PENDING");
+                return pending;
+            });
+            scan.get(10, TimeUnit.SECONDS);
+            assertFinalization(due, "REJECTED", "REVIEW_EXPIRED", REVIEW_DEADLINE, 0);
+            assertThat(leaseOwner()).isNull();
+            assertThat(leaseExpiry()).isNull();
+
+            clock.now = CREATED_AT;
+            UUID next = submitForVotes("1000.00");
+            runExpiryScan(otherTasks);
+            assertFinalization(next, "REJECTED", "REVIEW_EXPIRED", REVIEW_DEADLINE, 0);
+            assertFinalization(due, "REJECTED", "REVIEW_EXPIRED", REVIEW_DEADLINE, 0);
+            assertThat(leaseOwner()).isNull();
+        }
+    }
+
+    @Test
+    void processingRenewsTheLeaseAndTakeoverFencesTheOldOwner() throws Exception {
+        UUID first = submitForVotes("1000.00");
+        UUID next = submitForVotes("1000.00");
+        clock.now = REVIEW_DEADLINE;
+        UUID owner = UUID.randomUUID();
+        UUID successor = UUID.randomUUID();
+
+        assertThat(expiryLease.tryAcquire(owner)).isTrue();
+        assertThat(expiryLease.tryAcquire(successor)).isFalse();
+        jdbc.update("""
+                UPDATE application_expiry_lease SET expires_at = clock_timestamp() + INTERVAL '30 seconds'
+                WHERE id = 1
+                """);
+        var shortExpiry = leaseExpiry();
+        processReview(first, owner);
+        assertThat(leaseExpiry().toInstant()).isAfter(shortExpiry.toInstant().plusSeconds(85));
+        assertFinalization(first, "REJECTED", "REVIEW_EXPIRED", REVIEW_DEADLINE, 0);
+
+        jdbc.update("""
+                UPDATE application_expiry_lease SET expires_at = clock_timestamp() - INTERVAL '1 second'
+                WHERE id = 1
+                """);
+        processReview(next, owner);
+        assertThat(storedStatus(next)).isEqualTo("PENDING");
+        assertThat(finalizationCount(next)).isZero();
+        readCommitted().executeWithoutResult(transaction -> {
+            jdbc.queryForObject("SELECT id FROM application_expiry_lease WHERE id = 1 FOR UPDATE", Integer.class);
+            assertThat(CompletableFuture.supplyAsync(() -> expiryLease.tryAcquire(successor))
+                    .orTimeout(3, TimeUnit.SECONDS).join()).isFalse();
+        });
+        assertThat(expiryLease.tryAcquire(successor)).isTrue();
+        assertThat(leaseOwner()).isEqualTo(successor);
+        var successorExpiry = leaseExpiry();
+
+        processReview(next, owner);
+        expiryLease.renew(owner);
+        expiryLease.release(owner);
+        assertThat(leaseOwner()).isEqualTo(successor);
+        assertThat(leaseExpiry()).isEqualTo(successorExpiry);
+        assertThat(storedStatus(next)).isEqualTo("PENDING");
+        assertThat(finalizationCount(next)).isZero();
+
+        processReview(next, successor);
+        expiryLease.release(successor);
+        assertThat(leaseOwner()).isNull();
+        assertThat(leaseExpiry()).isNull();
+        assertFinalization(next, "REJECTED", "REVIEW_EXPIRED", REVIEW_DEADLINE, 0);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1000.00, APPROVE, APPROVED", "1000.01, REJECT, REJECTED", "1000.01, APPROVE, PENDING"})
+    void schedulerWaitsForLateVoteAndHonorsCommittedOutcome(String amount, Outcome outcome, Status voteStatus,
+                                                           CapturedOutput output) throws Exception {
+        UUID id = submitForVotes(amount);
+        Instant voteTime = REVIEW_DEADLINE.plusSeconds(1);
+        Instant expiryTime = voteTime.plusSeconds(1);
+        clock.now = voteTime;
+        var scan = readCommitted().execute(transaction -> {
+            assertThat(applications.recordDecision(new Actor(APPROVER_ID, Role.APPROVER), id,
+                    new Vote(outcome, null)))
+                    .isInstanceOfSatisfying(RecordedDecision.class,
+                            vote -> assertThat(vote.applicationStatus()).isEqualTo(voteStatus));
+            var pending = CompletableFuture.runAsync(this::runExpiryScan);
+            awaitApplicationLockWait();
+            assertThat(pending.isDone()).isFalse();
+            clock.now = expiryTime;
+            return pending;
+        });
+
+        scan.get(10, TimeUnit.SECONDS);
+        if (voteStatus == Status.PENDING) {
+            assertFinalization(id, "REJECTED", "REVIEW_EXPIRED", expiryTime, 1);
+            assertExpiryLogs(output, id);
+        } else {
+            assertFinalization(id, voteStatus.name(), null, voteTime, 1);
+            assertExpiryLogs(output);
+        }
+    }
+
+    @Test
+    void rollsBackAnExpiryCommitFailureAndLogsOnlyCommittedExpiries(CapturedOutput output) throws Exception {
+        UUID first = submitForVotes("1000.00");
+        clock.now = CREATED_AT.plusSeconds(1);
+        UUID failing = submitForVotes("1000.00");
+        clock.now = CREATED_AT.plusSeconds(2);
+        UUID last = submitForVotes("1000.00");
+        jdbc.execute("""
+                CREATE FUNCTION test_fail_expiry_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    RAISE EXCEPTION 'Test: expiry commit failed';
+                END;
+                $$
+                """);
+        jdbc.execute("""
+                CREATE CONSTRAINT TRIGGER test_reject_one_expiry AFTER INSERT ON application_outbox
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                WHEN (NEW.event_type = 'APPLICATION_FINALIZED' AND NEW.application_id = '%s')
+                EXECUTE FUNCTION test_fail_expiry_at_commit()
+                """.formatted(failing));
+        try {
+            clock.now = REVIEW_DEADLINE.plusSeconds(2);
+            runExpiryScan();
+            assertFinalization(first, "REJECTED", "REVIEW_EXPIRED", clock.now, 0);
+            assertThat(storedStatus(failing)).isEqualTo("PENDING");
+            assertThat(finalizationCount(failing)).isZero();
+            assertFinalization(last, "REJECTED", "REVIEW_EXPIRED", clock.now, 0);
+            assertThat(leaseOwner()).isNull();
+            assertExpiryLogs(output, first, last);
+        } finally {
+            jdbc.execute("DROP TRIGGER test_reject_one_expiry ON application_outbox");
+            jdbc.execute("DROP FUNCTION test_fail_expiry_at_commit()");
+        }
+
+        clock.now = clock.now.plusSeconds(1);
+        runExpiryScan();
+        runExpiryScan();
+        assertFinalization(failing, "REJECTED", "REVIEW_EXPIRED", clock.now, 0);
+        assertFinalization(first, "REJECTED", "REVIEW_EXPIRED", clock.now.minusSeconds(1), 0);
+        assertFinalization(last, "REJECTED", "REVIEW_EXPIRED", clock.now.minusSeconds(1), 0);
+        assertExpiryLogs(output, first, last, failing);
     }
 
     @ParameterizedTest
@@ -456,7 +736,7 @@ class ApplicationsApiIntegrationTest {
         var pending = readCommitted().execute(transaction -> {
             holdApplicationLock(id);
             var response = client.sendAsync(secondRequest, HttpResponse.BodyHandlers.ofString());
-            awaitWaitingVote();
+            awaitApplicationLockWait();
             assertThat(response.isDone()).isFalse();
             assertThat(applications.recordDecision(new Actor(APPROVER_ID, Role.APPROVER), id, new Vote(first, null)))
                     .isInstanceOfSatisfying(RecordedDecision.class, recorded -> {
@@ -473,21 +753,39 @@ class ApplicationsApiIntegrationTest {
     }
 
     @Test
-    void evaluatesCutoffAfterWaitingForTheRow() throws Exception {
+    void lateVoteWaitsForSchedulerAndObservesCommittedExpiry(CapturedOutput output) throws Exception {
         UUID id = submitForVotes("1000.00");
-        clock.now = REVIEW_DEADLINE.minusSeconds(1);
+        clock.now = REVIEW_DEADLINE.plusSeconds(1);
         var request = voteRequest(id.toString(), APPROVER, "{\"outcome\":\"APPROVE\"}");
-        var pending = readCommitted().execute(transaction -> {
-            holdApplicationLock(id);
+        var reads = new AtomicInteger();
+        var schedulerPid = new CompletableFuture<Integer>();
+        var allowExpiry = new CompletableFuture<Void>();
+        clock.beforeRead = () -> {
+            // The first read selects candidates. The second runs with both rows locked.
+            if (reads.incrementAndGet() == 2) {
+                schedulerPid.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                allowExpiry.orTimeout(10, TimeUnit.SECONDS).join();
+            }
+        };
+        var scan = CompletableFuture.runAsync(this::runExpiryScan);
+        try {
+            int locker = schedulerPid.get(10, TimeUnit.SECONDS);
             var response = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
-            awaitWaitingVote();
+            awaitApplicationLockWait(locker);
             assertThat(response.isDone()).isFalse();
-            clock.now = REVIEW_DEADLINE.plusSeconds(1);
-            return response;
-        });
-
-        assertCode(pending.get(10, TimeUnit.SECONDS), 409, "APPLICATION_ALREADY_FINAL");
+            assertThat(storedStatus(id)).isEqualTo("PENDING");
+            assertThat(decisionCount(id)).isZero();
+            assertThat(finalizationCount(id)).isZero();
+            assertExpiryLogs(output);
+            allowExpiry.complete(null);
+            assertCode(response.get(10, TimeUnit.SECONDS), 409, "APPLICATION_ALREADY_FINAL");
+        } finally {
+            allowExpiry.complete(null);
+            scan.get(10, TimeUnit.SECONDS);
+            clock.beforeRead = () -> {};
+        }
         assertFinalization(id, "REJECTED", "REVIEW_EXPIRED", clock.now, 0);
+        assertExpiryLogs(output, id);
     }
 
     @Test
@@ -598,6 +896,61 @@ class ApplicationsApiIntegrationTest {
         assertThat(json.readTree((String) event.get("payload"))).isEqualTo(expected);
     }
 
+    private String storedStatus(UUID id) {
+        return jdbc.queryForObject("SELECT status FROM applications WHERE id = ?", String.class, id);
+    }
+
+    private void runExpiryScan() {
+        runExpiryScan(scheduledTasks);
+    }
+
+    private static void runExpiryScan(ScheduledAnnotationBeanPostProcessor tasks) {
+        var expiryTask = tasks.getScheduledTasks().stream()
+                .map(task -> task.getTask().getRunnable())
+                .filter(task -> task.toString().endsWith(".closeDueReviews"))
+                .findFirst().orElseThrow(() -> new AssertionError("Application expiry is not scheduled"));
+        expiryTask.run();
+    }
+
+    private ConfigurableApplicationContext startExpiryWorker(String scanDelay) {
+        return startWorker(scanDelay, InvestmentApplicationService.class, TestTimeConfiguration.class);
+    }
+
+    private ConfigurableApplicationContext startWorker(String scanDelay, Class<?>... sources) {
+        return new SpringApplicationBuilder(sources)
+                .run("--server.port=0", "--spring.datasource.hikari.schema=" + SCHEMA,
+                        "--spring.liquibase.default-schema=" + SCHEMA, "--spring.liquibase.liquibase-schema=" + SCHEMA,
+                        "--investment.applications.expiry.scan-delay=" + scanDelay);
+    }
+
+    private static Instant postgresWallTime(JdbcTemplate database) {
+        return database.queryForObject("SELECT clock_timestamp()", Timestamp.class).toInstant();
+    }
+
+    private void processReview(UUID applicationId, UUID owner) {
+        ReflectionTestUtils.invokeMethod(context.getBean("applicationExpiryScheduler"), "processReview",
+                applicationId, owner);
+    }
+
+    private static void assertExpiryLogs(CapturedOutput output, UUID... applicationIds) {
+        String message = "Expired review for application ";
+        var successes = output.getAll().lines()
+                .filter(line -> line.contains(" INFO ") && line.contains(message))
+                .map(line -> line.substring(line.indexOf(message)))
+                .toList();
+        assertThat(successes).containsExactlyElementsOf(List.of(applicationIds).stream()
+                .map(id -> message + id + " with reason REVIEW_EXPIRED")
+                .toList());
+    }
+
+    private UUID leaseOwner() {
+        return jdbc.queryForObject("SELECT owner_token FROM application_expiry_lease WHERE id = 1", UUID.class);
+    }
+
+    private Timestamp leaseExpiry() {
+        return jdbc.queryForObject("SELECT expires_at FROM application_expiry_lease WHERE id = 1", Timestamp.class);
+    }
+
     private long finalizationCount(UUID id) {
         return jdbc.queryForObject("""
                 SELECT count(*) FROM application_outbox WHERE application_id = ? AND event_type = 'APPLICATION_FINALIZED'
@@ -619,17 +972,21 @@ class ApplicationsApiIntegrationTest {
                 .isEqualTo(id);
     }
 
-    private void awaitWaitingVote() {
+    private void awaitApplicationLockWait() {
+        awaitApplicationLockWait(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+    }
+
+    private void awaitApplicationLockWait(int locker) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         do {
             jdbc.execute("SELECT pg_stat_clear_snapshot()");
             if (Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS (
                         SELECT FROM pg_stat_activity
-                        WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                        WHERE ? = ANY(pg_blocking_pids(pid))
                           AND wait_event_type = 'Lock' AND query ILIKE '%from applications%for %update%'
                     )
-                    """, Boolean.class))) {
+                    """, Boolean.class, locker))) {
                 return;
             }
             try {
@@ -639,7 +996,7 @@ class ApplicationsApiIntegrationTest {
                 throw new AssertionError("Interrupted while checking PostgreSQL lock wait", error);
             }
         } while (System.nanoTime() < deadline);
-        throw new AssertionError("The competing vote never waited on the PostgreSQL application lock");
+        throw new AssertionError("The competing transaction never waited on the PostgreSQL application lock");
     }
 
     private HttpResponse<String> submit(String authorization, String body) throws Exception {
@@ -768,22 +1125,14 @@ class ApplicationsApiIntegrationTest {
         }
     }
 
-    private static class TestClock extends Clock {
+    private static class TestClock implements InstantSource {
         private volatile Instant now = CLOCK_INSTANT;
+        private volatile Runnable beforeRead = () -> {};
 
         @Override
         public Instant instant() {
+            beforeRead.run();
             return now;
-        }
-
-        @Override
-        public ZoneId getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return Clock.fixed(now, zone);
         }
     }
 
