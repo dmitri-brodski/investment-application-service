@@ -72,7 +72,7 @@ import tools.jackson.databind.ObjectMapper;
 
 @Tag("postgres")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "investment.applications.expiry.scan-delay=1d")
+        properties = {"investment.applications.expiry.scan-delay=1d", "investment.applications.outbox.scan-delay=1d"})
 @ContextConfiguration(initializers = ApplicationsApiIntegrationTest.IsolatedSchema.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @ExtendWith(OutputCaptureExtension.class)
@@ -920,7 +920,8 @@ class ApplicationsApiIntegrationTest {
         return new SpringApplicationBuilder(sources)
                 .run("--server.port=0", "--spring.datasource.hikari.schema=" + SCHEMA,
                         "--spring.liquibase.default-schema=" + SCHEMA, "--spring.liquibase.liquibase-schema=" + SCHEMA,
-                        "--investment.applications.expiry.scan-delay=" + scanDelay);
+                        "--investment.applications.expiry.scan-delay=" + scanDelay,
+                        "--investment.applications.outbox.scan-delay=1d");
     }
 
     private static Instant postgresWallTime(JdbcTemplate database) {

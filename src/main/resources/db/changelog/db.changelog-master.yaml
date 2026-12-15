@@ -17,3 +17,9 @@ databaseChangeLog:
   - include:
       file: applications/003-create-expiry-lease.sql
       relativeToChangelogFile: true
+  - include:
+      file: applications/004-track-outbox-retries.sql
+      relativeToChangelogFile: true
+  - include:
+      file: notifications/001-create-inbox.sql
+      relativeToChangelogFile: true

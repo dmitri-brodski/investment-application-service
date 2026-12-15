@@ -12,6 +12,10 @@ spring:
   liquibase:
     change-log: classpath:db/changelog/db.changelog-master.yaml
 
+logging:
+  pattern:
+    level: "%5p %kvp"
+
 server:
   address: ${SERVER_ADDRESS:127.0.0.1}
 

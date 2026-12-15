@@ -7,7 +7,7 @@ import java.util.UUID;
 
 public record ApplicationAcceptedEvent(
         UUID eventId, String eventType, int schemaVersion, UUID applicationId, UUID requesterId, Instant occurredAt,
-        int reviewPeriodDays, Instant reviewDeadline, List<UUID> approverIds) {
+        int reviewPeriodDays, Instant reviewDeadline, List<UUID> approverIds) implements ApplicationLifecycleEvent {
     public static final String TYPE = "APPLICATION_ACCEPTED";
     public static final int SCHEMA_VERSION = 1;
 
