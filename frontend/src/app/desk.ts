@@ -1,7 +1,9 @@
 import { Component, ElementRef, afterNextRender, inject, input, viewChild } from '@angular/core';
+import { ApplicantDesk } from './applicant-desk';
 import { PortalRole, PortalSession } from './portal-session';
 
 @Component({
+  imports: [ApplicantDesk],
   templateUrl: './desk.html',
   styleUrl: './desk.css',
 })

@@ -1,0 +1,105 @@
+<section aria-labelledby="create-heading">
+  <div class="desk-heading"><h1 id="create-heading">New application</h1></div>
+  <form class="desk-panel desk-record application-form" autocomplete="off" novalidate
+        [attr.aria-busy]="work() !== null" (submit)="submit($event)">
+    <ng-template #fieldError let-field let-message="message">
+      @if (message) {
+        <span class="field-error" [id]="'error-' + field">{{ message }}</span>
+      }
+    </ng-template>
+    <fieldset [disabled]="work() !== null || attempt() !== null" aria-label="Application fields">
+      <div class="form-field">
+        <label for="create-title">Title</label>
+        <input id="create-title" type="text" required #title [value]="draft().title"
+               [attr.aria-invalid]="!!errors().title" [attr.aria-describedby]="errors().title ? 'error-title' : null"
+               (input)="update('title', title.value)">
+        <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'title', message: errors().title }" />
+      </div>
+      <div class="form-field">
+        <label for="create-description">Description</label>
+        <textarea id="create-description" rows="5" [maxLength]="limit" required #description
+                  [value]="draft().description" [attr.aria-invalid]="!!errors().description"
+                  [attr.aria-describedby]="errors().description ? 'description-count error-description' : 'description-count'"
+                  (input)="update('description', description.value)"></textarea>
+        <span id="description-count" class="description-count">{{ counter() }}</span>
+        <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'description', message: errors().description }" />
+      </div>
+      <div class="form-pair">
+        <div class="form-field">
+          <label for="create-amount">Amount</label>
+          <input id="create-amount" type="text" inputmode="decimal" required #amount [value]="draft().amount"
+                 [attr.aria-invalid]="!!errors().amount" [attr.aria-describedby]="errors().amount ? 'error-amount' : null"
+                 (input)="update('amount', amount.value)">
+          <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'amount', message: errors().amount }" />
+        </div>
+        <div class="form-field">
+          <label for="create-currency">Currency</label>
+          <select id="create-currency" [value]="draft().currency" #currency
+                  [attr.aria-invalid]="!!errors().currency" [attr.aria-describedby]="errors().currency ? 'error-currency' : null"
+                  (change)="update('currency', currency.value === 'USD' ? 'USD' : 'EUR')">
+            <option>EUR</option><option>USD</option>
+          </select>
+          <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'currency', message: errors().currency }" />
+        </div>
+      </div>
+      <div class="form-pair">
+        <div class="form-field">
+          <label for="create-categoryId">Category</label>
+          <select id="create-categoryId" required #category [value]="draft().categoryId"
+                  [disabled]="catalogueState() !== 'ready'" [attr.aria-invalid]="!!errors().categoryId"
+                  [attr.aria-describedby]="errors().categoryId ? 'error-categoryId' : null"
+                  (change)="update('categoryId', category.value)">
+            <option value="">Select category</option>
+            @for (option of categories(); track option.id) {
+              <option [value]="option.id">{{ option.name }}</option>
+            }
+          </select>
+          <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'categoryId', message: errors().categoryId }" />
+        </div>
+        <div class="form-field">
+          <label for="create-costCenterId">Cost center</label>
+          <select id="create-costCenterId" required #center [value]="draft().costCenterId"
+                  [disabled]="centers().length === 0" [attr.aria-invalid]="!!errors().costCenterId"
+                  [attr.aria-describedby]="errors().costCenterId ? 'error-costCenterId' : null"
+                  (change)="update('costCenterId', center.value)">
+            <option value="">Select cost center</option>
+            @for (option of centers(); track option.id) {
+              <option [value]="option.id">{{ option.name }}</option>
+            }
+          </select>
+          <ng-container *ngTemplateOutlet="fieldError; context: { $implicit: 'costCenterId', message: errors().costCenterId }" />
+        </div>
+      </div>
+    </fieldset>
+    @if (catalogueState() === 'loading') {
+      <p role="status">Loading categories and cost centers…</p>
+    } @else if (catalogueState() === 'error') {
+      <div class="desk-error">
+        <p role="alert">Could not load categories and cost centers.</p>
+        <button type="button" class="desk-button" (click)="loadCatalogue()">Retry loading categories</button>
+      </div>
+    }
+    @if (work() === 'submitting') {
+      <p role="status">Submitting application…</p>
+    } @else if (work() === 'checking') {
+      <p role="status">Checking your application list…</p>
+    }
+    @if (message()) {
+      <p class="form-message" role="status">{{ message() }}</p>
+    }
+    <div class="form-actions">
+      <button type="button" id="cancel-application" class="desk-button" [disabled]="work() !== null" (click)="cancel()">Cancel</button>
+      @if (attempt()) {
+        <button type="button" id="check-submission" class="desk-button" [class.desk-primary]="!checked()"
+                [disabled]="work() !== null" (click)="reconcile()">Check application list</button>
+        @if (checked() || work() === 'checking') {
+          <button type="button" class="desk-button desk-primary"
+                  [disabled]="work() !== null" (click)="reconcile(true)">Submit again</button>
+        }
+      } @else {
+        <button type="submit" id="submit-application" class="desk-button desk-primary"
+                [disabled]="work() !== null || catalogueState() !== 'ready'">Submit application</button>
+      }
+    </div>
+  </form>
+</section>

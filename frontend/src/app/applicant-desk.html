@@ -1,0 +1,150 @@
+@switch (view()) {
+  @case ('list') {
+    <section aria-labelledby="applications-heading">
+      <div class="desk-heading desk-list-heading">
+        <h1 id="applications-heading" tabindex="-1">My applications</h1>
+        <button id="new-application" type="button" class="desk-button desk-primary"
+                (click)="createFrom('list')">New application</button>
+      </div>
+      <section class="desk-panel" aria-label="Applications register">
+        <div class="desk-toolbar">
+          <div class="desk-filters" role="group" aria-label="Filter by status">
+            @for (option of filters; track option.label) {
+              <button type="button" [attr.aria-pressed]="filter() === option.status"
+                      (click)="changeFilter(option.status)">{{ option.label }}</button>
+            }
+          </div>
+          <label class="desk-order">Submitted date
+            <select #sortSelect class="desk-select" [value]="sort()" (change)="changeSort(sortSelect.value)">
+              <option value="SUBMITTED_DESC">Newest first</option>
+              <option value="SUBMITTED_ASC">Oldest first</option>
+            </select>
+          </label>
+        </div>
+        @if (listNotice()) {
+          <p role="status" class="desk-notice">{{ listNotice() }}</p>
+        }
+        <table class="desk-table" [attr.aria-busy]="listBusy()">
+          <thead>
+            <tr>
+              <th scope="col">Application</th>
+              <th scope="col" class="amount-column">Amount</th>
+              @if (!filter()) { <th class="status-column" scope="col">Status</th> }
+            </tr>
+          </thead>
+          <tbody>
+            @if (listBusy()) {
+              <tr><td class="list-state" [attr.colspan]="filter() ? 2 : 3"><span role="status">Loading applications…</span></td></tr>
+            } @else if (listError()) {
+              <tr><td class="list-state desk-error" [attr.colspan]="filter() ? 2 : 3">
+                <p role="alert">{{ listError() }}</p>
+                <button id="retry-list" type="button" class="desk-button" (click)="loadList()">Retry</button>
+              </td></tr>
+            } @else {
+              @for (row of list()?.items; track row.id) {
+                <tr [attr.data-id]="row.id" (click)="open(row.id)">
+                  <td>
+                    <button class="application-title" type="button" [attr.aria-busy]="openingId() === row.id">{{ row.title }}</button>
+                    <time [attr.datetime]="row.createdAt">Submitted {{ date(row.createdAt) }}</time>
+                    <span class="amount-summary">Amount {{ amount(row.amount, row.currency) }}</span>
+                  </td>
+                  <td class="amount-column"><span>{{ amount(row.amount, row.currency) }}</span></td>
+                  @if (!filter()) {
+                    <td class="status-column"><span class="desk-status" [attr.data-status]="row.status">{{ statusLabels[row.status] }}</span></td>
+                  }
+                </tr>
+              } @empty {
+                <tr><td class="list-state" [attr.colspan]="filter() ? 2 : 3">No applications found.</td></tr>
+              }
+            }
+          </tbody>
+        </table>
+        <portal-desk-pagination [size]="paging.size()" [page]="paging.page()"
+                                [total]="list()?.totalElements ?? 0" [totalPages]="list()?.totalPages ?? 0"
+                                [busy]="listBusy() || !!listError()"
+                                (pageChange)="changePage($event)" (sizeChange)="changeSize($event)" />
+      </section>
+    </section>
+  }
+  @case ('detail') {
+    <section aria-labelledby="detail-heading" (keydown.escape)="closeDetails()">
+      <div class="desk-detail-controls">
+        <button id="close-details" type="button" class="desk-button" (click)="closeDetails()">Close details</button>
+        @if (reading.count()) {
+          <portal-desk-card-navigation [order]="reading" (move)="move($event)" />
+        }
+        <button id="new-from-details" type="button" class="desk-button desk-primary" [disabled]="!!openingId()"
+                (click)="createFrom('detail')">New application</button>
+      </div>
+      @if (detail(); as application) {
+        <div class="desk-heading desk-detail-heading">
+          <h1 id="detail-heading" aria-live="polite">{{ application.title }}</h1>
+          <dl class="desk-dates">
+            <div><dt>Submitted</dt><dd><time [attr.datetime]="application.createdAt">{{ date(application.createdAt) }}</time></dd></div>
+            <div><dt>Review deadline</dt><dd>
+              @if (application.reviewDeadline; as deadline) {
+                <time [attr.datetime]="deadline">{{ date(deadline) }}</time>
+              } @else { <span aria-label="Review deadline unavailable">—</span> }
+            </dd></div>
+            <div><dt>Decision date</dt><dd>
+              @if (application.finalizedAt; as finalization) {
+                <time [attr.datetime]="finalization">{{ date(finalization) }}</time>
+              } @else { <span aria-label="Decision date unavailable">—</span> }
+            </dd></div>
+          </dl>
+        </div>
+        <section class="desk-panel desk-record" aria-label="Application details">
+          <span class="desk-status" [attr.data-status]="application.status">{{ statusLabels[application.status] }}</span>
+          @if (application.resolutionReason === 'REVIEW_EXPIRED') {
+            <section class="expiry-note">
+              <h2>Review expired</h2>
+              <p>{{ application.resolutionMessage || 'The review was not completed in time. You can submit a new application.' }}</p>
+            </section>
+          }
+          <dl class="application-facts">
+            <div><dt>Amount</dt><dd>{{ amount(application.amount, application.currency) }}</dd></div>
+            <div><dt>Category</dt><dd>{{ application.categoryName }}</dd></div>
+            <div><dt>Cost center</dt><dd>{{ application.costCenterName }}</dd></div>
+          </dl>
+          <h2>Description</h2>
+          <p class="application-text">{{ application.description }}</p>
+          @if (application.status !== 'PENDING' && application.comments.length) {
+            <section class="approver-comments" aria-labelledby="comments-heading">
+              <h2 id="comments-heading">Approver comments</h2>
+              <ul>
+                @for (comment of application.comments; track $index) {
+                  <li>{{ comment }}</li>
+                }
+              </ul>
+            </section>
+          }
+        </section>
+      } @else {
+        <div class="desk-heading desk-detail-heading">
+          <h1 id="detail-heading">Application details</h1>
+        </div>
+        <div class="desk-panel desk-record">
+          @switch (detailError()) {
+            @case ('unavailable') {
+              <p role="status">Application no longer available.</p>
+            }
+            @case ('load') {
+              <div class="desk-error">
+                <p role="alert">Could not load this application.</p>
+                <button type="button" class="desk-button" (click)="loadDetail()">Retry</button>
+              </div>
+            }
+            @default {
+              <p role="status">Loading application…</p>
+            }
+          }
+        </div>
+      }
+    </section>
+  }
+}
+@if (formMounted()) {
+  <portal-application-create #createForm [hidden]="view() !== 'create'"
+                             (keydown.escape)="createForm.cancel()"
+                             (created)="showCreated($event)" (canceled)="cancelCreate($event)" />
+}

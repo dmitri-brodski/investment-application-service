@@ -56,6 +56,9 @@ describe('Portal routes', () => {
     await fixture.whenStable();
     expect(router.url).toBe('/investment-desk');
     expect(harness.routeNativeElement?.textContent).toContain('Investment Desk');
+    const applicantList = http.expectOne(({ url, params }) => url === '/api/v1/applications' &&
+      params.get('sort') === 'SUBMITTED_DESC' && params.get('page') === '0' && params.get('size') === '20');
+    applicantList.flush({ items: [], page: 0, size: 20, totalElements: 0, totalPages: 0 });
     await harness.navigateByUrl('/review-desk');
     expect(router.url).toBe('/investment-desk');
 
