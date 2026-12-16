@@ -16,7 +16,7 @@ public interface Notifications {
     record Item(UUID id, Type type, UUID applicationId, String message, Instant occurredAt, Instant readAt,
                 Instant reviewDeadline, Status status, ResolutionReason resolutionReason) {}
 
-    record Page(List<Item> items, int page, int size, long totalElements, long totalPages) {
+    record Page(List<Item> items, int page, int size, long totalElements, long totalPages, boolean hasUnread) {
         public Page {
             items = List.copyOf(items);
         }

@@ -143,6 +143,7 @@ class NotificationsApiIntegrationTest {
                 .isEqualTo("Your application has been accepted and will be reviewed within 7 days.");
         assertThat(accepted.get("occurredAt")).isEqualTo(submitted.get("createdAt"));
         for (var review : List.of(reviewRequest, secondReviewRequest)) {
+            assertThat(review.propertyNames()).hasSameElementsAs(accepted.propertyNames());
             assertThat(review.get("type").asString()).isEqualTo("APPLICATION_REVIEW_REQUESTED");
             assertThat(review.get("message").asString()).isEqualTo("A new application is available for review.");
         }
@@ -160,8 +161,8 @@ class NotificationsApiIntegrationTest {
                 APPROVER, "{\"outcome\":\"APPROVE\"}"));
         assertThat(decision.statusCode()).isEqualTo(201);
         await().atMost(WAIT).untilAsserted(() -> assertThat(inboxCount(applicationId)).isEqualTo(4));
-        var requester = json.readTree(send(request(PATH + "?page=0&size=1", REQUESTER).GET().build()).body());
-        assertPage(requester, 0, 1, 2, 2);
+        var requester = inbox(REQUESTER, "?page=0&size=1");
+        assertPage(requester, 0, 1, 2, 2, true);
         var finalized = item(requester, 0);
         assertThat(finalized.get("type").asString()).isEqualTo("APPLICATION_FINALIZED");
         assertThat(finalized.get("status").asString()).isEqualTo("APPROVED");
@@ -177,7 +178,7 @@ class NotificationsApiIntegrationTest {
         UUID applicationId = UUID.fromString(submit().get("id").asString());
         await().atMost(WAIT).untilAsserted(() -> assertThat(inboxCount(applicationId)).isEqualTo(3));
         var page = inbox(REQUESTER);
-        assertPage(page, 0, 20, 1, 1);
+        assertPage(page, 0, 20, 1, 1, true);
         var entry = item(page, 0);
         String id = entry.get("id").asString();
         assertThat(entry.get("readAt").isNull()).isTrue();
@@ -202,12 +203,55 @@ class NotificationsApiIntegrationTest {
         var repeat = send(write("PATCH", PATH + "/" + id, REQUESTER, "{\"read\":true}"));
         assertThat(repeat.statusCode()).isEqualTo(204);
         assertThat(repeat.body()).isEmpty();
-        assertThat(item(inbox(REQUESTER), 0).get("readAt").asString()).isEqualTo(firstRead);
-        assertThat(item(inbox(APPROVER), 0).get("readAt").isNull()).isTrue();
+        var requesterAfterRetry = inbox(REQUESTER);
+        assertPage(requesterAfterRetry, 0, 20, 1, 1, false);
+        assertThat(item(requesterAfterRetry, 0).get("readAt").asString()).isEqualTo(firstRead);
+        var approver = inbox(APPROVER);
+        assertPage(approver, 0, 20, 1, 1, true);
+        assertThat(item(approver, 0).get("id").asString()).isNotEqualTo(id);
+        assertThat(item(approver, 0).get("readAt").isNull()).isTrue();
         var approverEntry = item(inbox(APPROVER), 0).get("id").asString();
         assertThat(send(write("PATCH", PATH + "/" + approverEntry, APPROVER, "{\"read\":true}")).statusCode())
                 .isEqualTo(204);
         assertThat(item(inbox(APPROVER), 0).get("readAt").isNull()).isFalse();
+    }
+
+    @Test
+    void reportsUnreadMessagesAcrossPagesWithoutChangingReadState() {
+        var occurredAt = Instant.parse("2026-01-01T10:00:00Z");
+        var older = ApplicationAcceptedEvent.of(UUID.randomUUID(), REQUESTER_ID, occurredAt, 7,
+                occurredAt.plus(Duration.ofDays(7)), Set.of(APPROVER_ID));
+        var newer = ApplicationAcceptedEvent.of(UUID.randomUUID(), REQUESTER_ID, occurredAt.plusSeconds(1), 7,
+                occurredAt.plusSeconds(1).plus(Duration.ofDays(7)), Set.of(APPROVER_ID));
+        publisher.publish("applications.lifecycle", older);
+        publisher.publish("applications.lifecycle", newer);
+        await().atMost(WAIT).untilAsserted(() -> {
+            assertThat(inboxCount(older.applicationId())).isEqualTo(2);
+            assertThat(inboxCount(newer.applicationId())).isEqualTo(2);
+        });
+
+        String firstPage = "?page=0&size=1";
+        String secondPage = "?page=1&size=1";
+        var newest = item(inbox(REQUESTER, firstPage), 0);
+        assertThat(newest.get("applicationId").asString()).isEqualTo(newer.applicationId().toString());
+        assertThat(send(write("PATCH", PATH + "/" + newest.get("id").asString(), REQUESTER, "{\"read\":true}"))
+                .statusCode()).isEqualTo(204);
+
+        var first = inbox(REQUESTER, firstPage);
+        assertPage(first, 0, 1, 2, 2, true);
+        assertThat(item(first, 0).get("readAt").isString()).isTrue();
+        var second = inbox(REQUESTER, secondPage);
+        assertPage(second, 1, 1, 2, 2, true);
+        var oldest = item(second, 0);
+        assertThat(oldest.get("applicationId").asString()).isEqualTo(older.applicationId().toString());
+        assertThat(oldest.get("readAt").isNull()).isTrue();
+        assertThat(inbox(REQUESTER, firstPage)).isEqualTo(first);
+        assertThat(inbox(REQUESTER, secondPage)).isEqualTo(second);
+
+        assertThat(send(write("PATCH", PATH + "/" + oldest.get("id").asString(), REQUESTER, "{\"read\":true}"))
+                .statusCode()).isEqualTo(204);
+        assertPage(inbox(REQUESTER, firstPage), 0, 1, 2, 2, false);
+        assertPage(inbox(APPROVER, firstPage), 0, 1, 2, 2, true);
     }
 
     @Test
@@ -224,7 +268,7 @@ class NotificationsApiIntegrationTest {
                 .method("PATCH", HttpRequest.BodyPublishers.ofString("{\"read\":true}")).build());
         assertThat(csrfFailure.statusCode()).isEqualTo(403);
         assertThat(json.readTree(csrfFailure.body()).get("code").asString()).isEqualTo("CSRF_INVALID");
-        assertPage(inbox(REQUESTER), 0, 20, 0, 0);
+        assertPage(inbox(REQUESTER), 0, 20, 0, 0, false);
         for (var paging : Map.of("page=-1", "page", "page=no", "page", "size=0", "size",
                 "size=101", "size", "size=no", "size").entrySet()) {
             assertValidation(send(request(PATH + "?" + paging.getKey(), REQUESTER).GET().build()), paging.getValue());
@@ -378,7 +422,11 @@ class NotificationsApiIntegrationTest {
     }
 
     private JsonNode inbox(String auth) {
-        var response = send(request(PATH, auth).GET().build());
+        return inbox(auth, "");
+    }
+
+    private JsonNode inbox(String auth, String query) {
+        var response = send(request(PATH + query, auth).GET().build());
         assertThat(response.statusCode()).isEqualTo(200);
         return json.readTree(response.body());
     }
@@ -387,8 +435,11 @@ class NotificationsApiIntegrationTest {
         return page.get("items").get(index);
     }
 
-    private static void assertPage(JsonNode page, int number, int size, int total, int pages) {
-        assertThat(page.propertyNames()).containsExactlyInAnyOrder("items", "page", "size", "totalElements", "totalPages");
+    private static void assertPage(JsonNode page, int number, int size, int total, int pages, boolean hasUnread) {
+        assertThat(page.propertyNames()).containsExactlyInAnyOrder(
+                "items", "page", "size", "totalElements", "totalPages", "hasUnread");
+        assertThat(page.get("hasUnread").isBoolean()).isTrue();
+        assertThat(page.get("hasUnread").asBoolean()).isEqualTo(hasUnread);
         assertThat(page.get("page").asInt()).isEqualTo(number);
         assertThat(page.get("size").asInt()).isEqualTo(size);
         assertThat(page.get("totalElements").asInt()).isEqualTo(total);

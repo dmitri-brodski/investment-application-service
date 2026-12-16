@@ -21,6 +21,12 @@ describe('Portal routes', () => {
 
   afterEach(() => http.verify());
 
+  function finishInboxCheck(): void {
+    http.expectOne('/api/v1/notifications?page=0&size=1').flush({
+      items: [], page: 0, size: 1, totalElements: 0, totalPages: 0, hasUnread: false,
+    });
+  }
+
   it.each(['/investment-desk', '/review-desk'])('prompts for sign-in at %s in a fresh tab', async (path) => {
     const harness = await RouterTestingHarness.create(path);
     expect(harness.routeNativeElement?.querySelector('h1')?.textContent).toBe('Sign in to Investment Portal');
@@ -57,13 +63,14 @@ describe('Portal routes', () => {
     await fixture.whenStable();
     expect(router.url).toBe('/investment-desk');
     expect(harness.routeNativeElement?.textContent).toContain('Investment Desk');
+    finishInboxCheck();
     const applicantList = http.expectOne(({ url, params }) => url === '/api/v1/applications' &&
       params.get('sort') === 'SUBMITTED_DESC' && params.get('page') === '0' && params.get('size') === '20');
     applicantList.flush({ items: [], page: 0, size: 20, totalElements: 0, totalPages: 0 });
     await harness.navigateByUrl('/review-desk');
     expect(router.url).toBe('/investment-desk');
 
-    harness.routeNativeElement?.querySelector('button')?.click();
+    harness.routeNativeElement?.querySelector<HTMLButtonElement>('#sign-out')?.click();
     await fixture.whenStable();
     expect(router.url).toBe('/sign-in');
     expect(harness.routeNativeElement?.querySelector<HTMLInputElement>('#username')?.value).toBe('');
@@ -72,6 +79,7 @@ describe('Portal routes', () => {
     await fixture.whenStable();
     expect(router.url).toBe('/review-desk');
     expect(harness.routeNativeElement?.textContent).toContain('Review Desk');
+    finishInboxCheck();
     expect(harness.routeNativeElement?.textContent).not.toContain('My applications');
     const reviewerList = http.expectOne(({ url, params }) => url === '/api/v1/applications' &&
       params.get('reviewState') === 'WAITING' && params.get('sort') === 'DEADLINE_ASC' &&
@@ -97,6 +105,7 @@ describe('Portal routes', () => {
       const request = http.expectOne('/api/v1/me');
       request.flush({ role: 'APPROVER' });
       await harness.navigateByUrl('/review-desk');
+      finishInboxCheck();
       const list = http.expectOne(({ url, params }) => url === path && params.get('reviewState') === 'WAITING');
       expect(list.request.headers.get('Authorization')).toBe(request.request.headers.get('Authorization'));
       list.flush({ items: [application], page: 0, size: 20, totalElements: 1, totalPages: 1 });

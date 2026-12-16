@@ -1,5 +1,5 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, DestroyRef, ElementRef, Injector, afterNextRender, inject, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, inject, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subscription } from 'rxjs';
 import { ApplicationCreate } from './application-create';
@@ -24,6 +24,7 @@ export class ApplicantDesk {
   private readonly injector = inject(Injector);
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly dateFormat = deskDateFormat();
+  private readonly createForm = viewChild(ApplicationCreate);
   private listRequest?: Subscription;
   private openingRequest?: Subscription;
   private detailRequest?: Subscription;
@@ -41,6 +42,8 @@ export class ApplicantDesk {
   protected readonly amount = deskAmountFormat();
   protected readonly view = signal<View>('list');
   protected readonly formMounted = signal(false);
+  readonly inboxLinkBlockReason = computed(() => this.createForm()?.busy()
+    ? 'Finish submitting or checking your application to open a linked application.' : '');
   protected readonly filter = signal<ApplicationStatus | undefined>(undefined);
   protected readonly sort = signal<SubmissionSort>(defaultSort);
   protected readonly paging = new DeskPaging();
@@ -151,7 +154,18 @@ export class ApplicantDesk {
     });
   }
 
+  openInboxApplication(id: string): void {
+    if (this.inboxLinkBlockReason()) return;
+    this.openingRequest?.unsubscribe();
+    this.openingId.set(null);
+    this.reading.open([id], id);
+    this.view.set('detail');
+    this.loadDetail(true);
+    this.focusAfterRender('#close-details');
+  }
+
   protected move(direction: -1 | 1): void {
+    this.openingRequest?.unsubscribe();
     this.reading.move(direction);
     this.loadDetail();
     const navigation = 'portal-desk-card-navigation button';
@@ -162,14 +176,23 @@ export class ApplicantDesk {
     }
   }
 
-  protected loadDetail(): void {
+  protected loadDetail(fromInbox = false): void {
     const id = this.reading.id();
     if (!id) return;
     this.detailRequest?.unsubscribe();
     this.detail.set(null);
     this.detailError.set(null);
     this.detailRequest = this.api.detail(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (detail) => this.detail.set(detail),
+      next: (detail) => {
+        this.detail.set(detail);
+        if (fromInbox) {
+          this.filter.set(undefined);
+          this.openingRequest = this.api.ids(this.query()).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+            next: (ids) => { this.reading.open(ids, id); },
+            error: () => { /* Keep the application available as a single card. */ },
+          });
+        }
+      },
       error: (error: unknown) =>
         this.detailError.set(error instanceof HttpErrorResponse && error.status === 404 ? 'unavailable' : 'load'),
     });

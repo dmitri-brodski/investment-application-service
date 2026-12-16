@@ -73,6 +73,13 @@ class ApiDocumentationIntegrationTest {
         assertThat(comment.path("$ref").isMissingNode()).isTrue();
         assertThat(comment.path("type").valueStream().map(JsonNode::asString).toList())
                 .containsExactlyInAnyOrder("string", "null");
+        assertThat(paths.path("/api/v1/notifications").path("get").at("/responses/200/content/application~1json/schema/$ref")
+                .asString()).isEqualTo("#/components/schemas/NotificationsPageResponse");
+        var notificationsPage = spec.at("/components/schemas/NotificationsPageResponse");
+        assertThat(notificationsPage.at("/properties/hasUnread/type").asString()).isEqualTo("boolean");
+        assertThat(notificationsPage.at("/properties/hasUnread/description").asString()).contains("across all pages");
+        assertThat(notificationsPage.path("required").valueStream().map(JsonNode::asString).toList())
+                .contains("hasUnread");
         var read = spec.at("/components/schemas/ReadNotificationRequest/properties/read");
         assertThat(read.path("type").asString()).isEqualTo("boolean");
         assertThat(read.at("/enum/0").isBoolean()).isTrue();

@@ -1,0 +1,79 @@
+<nav class="inbox-actions" aria-label="Account">
+  <button #inboxButton id="inbox-open" type="button" class="desk-button" aria-haspopup="dialog" (click)="open()">
+    Inbox @if (hasUnread()) { <span class="inbox-new">New</span> }
+  </button>
+  <button id="sign-out" type="button" class="desk-button" (click)="session.signOut()">Sign out</button>
+</nav>
+<div class="inbox-notice" [class.visible]="showNotice()">
+  <strong role="status">{{ showNotice() ? 'You have new messages in your inbox.' : '' }}</strong>
+  @if (showNotice()) {
+    <div class="inbox-actions">
+      <button type="button" class="desk-button" (click)="open()">Open inbox</button>
+      <button type="button" class="desk-button" (click)="dismiss()">Dismiss</button>
+    </div>
+  }
+</div>
+<dialog #dialog id="inbox-dialog" aria-labelledby="inbox-title" (keydown)="handleDialogKey($event)"
+        (cancel)="$event.preventDefault(); close()">
+  <div class="inbox-heading">
+    <h2 id="inbox-title">Inbox</h2>
+    <div class="inbox-actions">
+      <button type="button" class="desk-button" [attr.aria-disabled]="busy()" (click)="refresh()">Refresh</button>
+      <button #closeButton type="button" class="desk-button" autofocus (click)="close()">Close</button>
+    </div>
+  </div>
+  <p class="inbox-status" role="status">
+    @if (loading()) { Loading messages… }
+    @else if (marking()) { Marking message as read… }
+    @else if (!loadFailed() && list()?.totalElements === 0) { Your inbox is empty. }
+    @else if (refreshed()) { Inbox is up to date. }
+  </p>
+  @if (loadFailed()) {
+    <div class="inbox-feedback desk-error">
+      <p role="alert">Could not load your inbox.</p>
+      <button type="button" class="desk-button" (click)="retryLoad()">Retry</button>
+    </div>
+  }
+  @for (failure of failedMarks().values(); track failure.id) {
+    <div class="inbox-feedback desk-error">
+      <p role="alert">Could not confirm read status for {{ title(failure) }}.</p>
+      <button type="button" class="desk-button" [disabled]="!!marking()" (click)="markRead(failure, closeButton)">Retry</button>
+    </div>
+  }
+  @if (linkBlockReason() && list()?.items?.length) {
+    <p class="inbox-status" id="inbox-link-blocked">{{ linkBlockReason() }}</p>
+  }
+  <ul class="inbox-list" [attr.aria-busy]="loading()">
+    @for (message of list()?.items; track message.id) {
+      <li [attr.data-id]="message.id">
+        <p class="inbox-meta">
+          <span [class.inbox-new]="!message.readAt">{{ message.readAt ? 'Read' : 'Unread' }}</span>
+          <time [attr.datetime]="message.occurredAt">{{ date(message.occurredAt) }}</time>
+        </p>
+        <h3>{{ title(message) }}</h3>
+        <p>{{ message.message }}</p>
+        <div class="inbox-actions">
+          <button #application type="button" class="desk-button" [attr.aria-disabled]="!!marking() || !!linkBlockReason()"
+                  [attr.aria-describedby]="linkBlockReason() ? 'inbox-link-blocked' : null"
+                  (click)="openApplication(message)">Open application</button>
+          @if (!message.readAt) {
+            <button type="button" class="desk-button" [disabled]="!!marking()" (click)="markRead(message, application)">Mark as read</button>
+          }
+        </div>
+      </li>
+    }
+  </ul>
+  @if (list(); as page) {
+    @if (page.totalPages > 1) {
+      <nav class="inbox-pages" aria-label="Inbox pages">
+        <span aria-live="polite">Page {{ page.page + 1 }} of {{ page.totalPages }}</span>
+        <div class="inbox-actions">
+          <button type="button" class="desk-button" [attr.aria-disabled]="busy() || page.page === 0"
+                  (click)="turnPage(-1)">Previous</button>
+          <button type="button" class="desk-button" [attr.aria-disabled]="busy() || page.page + 1 >= page.totalPages"
+                  (click)="turnPage(1)">Next</button>
+        </div>
+      </nav>
+    }
+  }
+</dialog>

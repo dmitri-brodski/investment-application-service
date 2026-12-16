@@ -31,6 +31,8 @@ export class PortalSession {
   private readonly origin = inject(DOCUMENT).location.origin;
   private readonly currentRole = signal<PortalRole | null>(null);
   private login?: Login;
+  private readonly signInVersion = signal(0);
+  readonly identity = this.signInVersion.asReadonly();
   readonly role = this.currentRole.asReadonly();
 
   signIn(username: string, password: string): Observable<PortalRole> {
@@ -51,7 +53,10 @@ export class PortalSession {
           }
           return role;
         }),
-        tap((role) => this.currentRole.set(role)),
+        tap((role) => {
+          this.signInVersion.update((version) => version + 1);
+          this.currentRole.set(role);
+        }),
         finalize(() => {
           if (this.login === login && !this.role()) {
             this.clear();

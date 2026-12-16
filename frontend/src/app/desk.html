@@ -1,9 +1,10 @@
-@if (session.role() === role()) {
+@for (deskSession of deskSessions(); track deskSession.identity) {
   <div class="desk" [class.review]="role() === 'APPROVER'">
     <header>
       <div class="desk-frame desk-header">
         <span>{{ role() === 'APPROVER' ? 'Review Desk' : 'Investment Desk' }}</span>
-        <button type="button" class="desk-button" (click)="session.signOut()">Sign out</button>
+        <portal-desk-inbox [linkBlockReason]="inboxLinkBlockReason()"
+                           (applicationOpened)="openInboxApplication($event)" />
       </div>
     </header>
     <main class="desk-frame">

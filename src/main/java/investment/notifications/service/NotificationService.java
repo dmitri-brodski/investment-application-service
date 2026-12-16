@@ -17,7 +17,8 @@ class NotificationService implements Notifications {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page list(UUID recipientId, int page, int size) {
         long count = inbox.count(recipientId);
-        return new Page(inbox.list(recipientId, size, (long) page * size), page, size, count, Math.ceilDiv(count, size));
+        return new Page(inbox.list(recipientId, size, (long) page * size), page, size, count, Math.ceilDiv(count, size),
+                inbox.hasUnread(recipientId));
     }
 
     @Override

@@ -58,6 +58,14 @@ public class NotificationInbox {
                 .param("recipientId", recipientId).query(Long.class).single();
     }
 
+    public boolean hasUnread(UUID recipientId) {
+        return jdbc.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM notification_inbox WHERE recipient_id = :recipientId AND read_at IS NULL
+                )
+                """).param("recipientId", recipientId).query(Boolean.class).single();
+    }
+
     public boolean markRead(UUID recipientId, UUID notificationId) {
         return jdbc.sql("""
                 UPDATE notification_inbox SET read_at = COALESCE(read_at, clock_timestamp())

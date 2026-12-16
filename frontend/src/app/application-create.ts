@@ -59,6 +59,7 @@ export class ApplicationCreate {
   protected readonly errors = signal<FieldErrors>({});
   protected readonly message = signal('');
   protected readonly work = signal<'submitting' | 'checking' | null>(null);
+  readonly busy = computed(() => this.work() !== null);
   protected readonly attempt = signal<SubmissionAttempt | null>(null);
   protected readonly checked = signal(false);
 

@@ -61,6 +61,8 @@ export class ReviewerDesk {
   protected readonly voteBusy = signal(false);
   protected readonly voteError = signal('');
   protected readonly needsVerification = signal(false);
+  readonly inboxLinkBlockReason = computed(() => this.voteBusy() || this.needsVerification()
+    ? 'Finish recording or checking your decision to open a linked application.' : '');
 
   constructor() {
     this.loadList();
@@ -158,8 +160,18 @@ export class ReviewerDesk {
     });
   }
 
+  openInboxApplication(id: string): void {
+    if (this.inboxLinkBlockReason()) return;
+    this.openingRequest?.unsubscribe();
+    this.openingId.set(null);
+    this.reading.open([id], id);
+    this.loadDetail(false, true);
+    this.focusAfterRender('#close-details');
+  }
+
   protected move(direction: -1 | 1): void {
     if (this.voteBusy()) return;
+    this.openingRequest?.unsubscribe();
     this.reading.move(direction);
     this.loadDetail();
     const navigation = 'portal-desk-card-navigation button';
@@ -170,7 +182,7 @@ export class ReviewerDesk {
     }
   }
 
-  protected loadDetail(verifyDecision = false): void {
+  protected loadDetail(verifyDecision = false, fromInbox = false): void {
     const id = this.reading.id();
     if (!id) return;
     this.detailRequest?.unsubscribe();
@@ -186,6 +198,14 @@ export class ReviewerDesk {
         this.voteBusy.set(false);
         this.needsVerification.set(false);
         this.detail.set(detail);
+        if (fromInbox) {
+          this.filter.set(detail.decision?.outcome === 'APPROVE' ? 'APPROVED' :
+            detail.decision?.outcome === 'REJECT' ? 'REJECTED' : 'WAITING');
+          this.openingRequest = this.api.ids(this.query()).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+            next: (ids) => { this.reading.open(ids, id); },
+            error: () => { /* Keep the application available as a single card. */ },
+          });
+        }
         if (detail.decision) {
           this.drafts.delete(id);
           if (verifyDecision) this.focusAfterRender('#recorded-decision');
@@ -211,6 +231,7 @@ export class ReviewerDesk {
 
   protected closeDetails(): void {
     if (this.voteBusy()) return;
+    this.openingRequest?.unsubscribe();
     const id = this.reading.id();
     const index = this.reading.position();
     this.detailRequest?.unsubscribe();
