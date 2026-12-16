@@ -4,6 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter, withComponentInputBinding } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { PortalSession } from './portal-session';
 import { routes } from './routes';
 
 describe('Portal routes', () => {
@@ -72,7 +73,57 @@ describe('Portal routes', () => {
     expect(router.url).toBe('/review-desk');
     expect(harness.routeNativeElement?.textContent).toContain('Review Desk');
     expect(harness.routeNativeElement?.textContent).not.toContain('My applications');
+    const reviewerList = http.expectOne(({ url, params }) => url === '/api/v1/applications' &&
+      params.get('reviewState') === 'WAITING' && params.get('sort') === 'DEADLINE_ASC' &&
+      params.get('page') === '0' && params.get('size') === '20');
+    reviewerList.flush({ items: [], page: 0, size: 20, totalElements: 0, totalPages: 0 });
     await harness.navigateByUrl('/investment-desk');
     expect(router.url).toBe('/review-desk');
+  });
+
+  it('discards drafts and cancels outstanding reads when a different reviewer signs in', async () => {
+    const path = '/api/v1/applications';
+    const application = {
+      id: 'shared', title: 'Shared request', amount: '10.00', currency: 'EUR',
+      createdAt: '2026-12-16T12:00:00Z', reviewDeadline: '2026-12-23T12:00:00Z',
+      description: 'Replacement equipment', categoryName: 'Technology',
+      costCenterName: 'Manufacturing', canDecide: true,
+    };
+    const harness = await RouterTestingHarness.create('/');
+    const session = TestBed.inject(PortalSession);
+
+    async function signIn(username: string) {
+      session.signIn(username, 'password').subscribe();
+      const request = http.expectOne('/api/v1/me');
+      request.flush({ role: 'APPROVER' });
+      await harness.navigateByUrl('/review-desk');
+      const list = http.expectOne(({ url, params }) => url === path && params.get('reviewState') === 'WAITING');
+      expect(list.request.headers.get('Authorization')).toBe(request.request.headers.get('Authorization'));
+      list.flush({ items: [application], page: 0, size: 20, totalElements: 1, totalPages: 1 });
+      harness.detectChanges();
+    }
+
+    function open() {
+      harness.routeNativeElement?.querySelector<HTMLButtonElement>('.application-title')?.click();
+      http.expectOne(({ url }) => url === path + '/ids').flush([application.id, 'next']);
+      http.expectOne(path + '/' + application.id).flush(application);
+      harness.detectChanges();
+      return harness.routeNativeElement!.querySelector<HTMLTextAreaElement>('#review-comment')!;
+    }
+
+    await signIn('reviewer-one');
+    const first = open();
+    first.value = 'Reviewer one draft';
+    first.dispatchEvent(new Event('input'));
+    harness.routeNativeElement?.querySelector<HTMLButtonElement>('portal-desk-card-navigation button:last-child')?.click();
+    const pending = http.expectOne(path + '/next');
+    session.signOut();
+    expect(pending.cancelled).toBe(true);
+    await harness.fixture.whenStable();
+    expect(TestBed.inject(Router).url).toBe('/sign-in');
+
+    await signIn('reviewer-two');
+    expect(open().value).toBe('');
+    expect(harness.routeNativeElement?.textContent).not.toContain('Reviewer one draft');
   });
 });

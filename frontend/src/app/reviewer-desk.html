@@ -1,0 +1,182 @@
+@if (!reading.count()) {
+  <section aria-labelledby="review-heading">
+    <div class="desk-heading">
+      <h1 id="review-heading" tabindex="-1">Your Work</h1>
+    </div>
+    <section class="desk-panel" aria-label="Review queue">
+      <div class="desk-toolbar">
+        <div class="desk-filters" role="group" aria-label="Filter by your decision">
+          @for (option of filters; track option.state) {
+            <button type="button" [attr.data-review-state]="option.state" [attr.aria-pressed]="filter() === option.state"
+                    (click)="changeFilter(option.state)">{{ option.label }}</button>
+          }
+        </div>
+        <label class="desk-order">
+          {{ waiting() ? 'Review deadline' : 'Submitted date' }}
+          <select #sortSelect class="desk-select" (change)="changeSort(sortSelect.value)">
+            @if (waiting()) {
+              <option value="DEADLINE_ASC" [selected]="sort() === 'DEADLINE_ASC'">Soonest first</option>
+              <option value="DEADLINE_DESC" [selected]="sort() === 'DEADLINE_DESC'">Latest first</option>
+            } @else {
+              <option value="SUBMITTED_DESC" [selected]="sort() === 'SUBMITTED_DESC'">Newest first</option>
+              <option value="SUBMITTED_ASC" [selected]="sort() === 'SUBMITTED_ASC'">Oldest first</option>
+            }
+          </select>
+        </label>
+      </div>
+      @if (listNotice()) {
+        <p role="status" class="desk-notice">{{ listNotice() }}</p>
+      }
+      <table class="desk-table review-table" [attr.aria-busy]="listBusy()">
+        <thead>
+          <tr>
+            <th scope="col">Application</th>
+            <th scope="col" class="amount-column">Amount</th>
+            @if (waiting()) {
+              <th scope="col" class="deadline-column"
+                  [attr.aria-sort]="sort() === 'DEADLINE_ASC' ? 'ascending' : 'descending'">Review deadline</th>
+            }
+          </tr>
+        </thead>
+        <tbody>
+          @if (listBusy()) {
+            <tr><td class="list-state" [attr.colspan]="waiting() ? 3 : 2"><span role="status">Loading applications…</span></td></tr>
+          } @else if (listError()) {
+            <tr><td class="list-state desk-error" [attr.colspan]="waiting() ? 3 : 2">
+              <p role="alert">{{ listError() }}</p>
+              <button id="retry-review-list" type="button" class="desk-button" (click)="loadList()">Retry</button>
+            </td></tr>
+          } @else {
+            @for (row of list()?.items; track row.id) {
+              <tr [attr.data-id]="row.id" (click)="open(row.id)">
+                <td>
+                  <button class="application-title" type="button" [attr.aria-busy]="openingId() === row.id">{{ row.title }}</button>
+                  <time [attr.datetime]="row.createdAt">Submitted {{ date(row.createdAt) }}</time>
+                  <span class="amount-summary">Amount {{ amount(row.amount, row.currency) }}</span>
+                </td>
+                <td class="amount-column"><span>{{ amount(row.amount, row.currency) }}</span></td>
+                @if (waiting()) {
+                  <td class="deadline-column">
+                    @if (row.reviewDeadline; as deadline) {
+                      <portal-desk-deadline-badge [deadline]="deadline" [date]="date(deadline)" [now]="now()"
+                                                  [hintId]="'queue-deadline-' + row.id"
+                                                  (click)="$event.stopPropagation()" />
+                    } @else { <span aria-label="Review deadline unavailable">—</span> }
+                  </td>
+                }
+              </tr>
+            } @empty {
+              <tr><td class="list-state" [attr.colspan]="waiting() ? 3 : 2">No applications found.</td></tr>
+            }
+          }
+        </tbody>
+      </table>
+      <portal-desk-pagination label="Queue pages" [size]="paging.size()" [page]="paging.page()"
+                              [total]="list()?.totalElements ?? 0" [totalPages]="list()?.totalPages ?? 0"
+                              [busy]="listBusy() || !!listError()"
+                              (pageChange)="changePage($event)" (sizeChange)="changeSize($event)" />
+    </section>
+  </section>
+} @else {
+  <section aria-labelledby="detail-heading" (keydown.escape)="closeDetails()">
+    <div class="desk-detail-controls review-detail-controls">
+      <button id="close-details" type="button" class="desk-button" [disabled]="voteBusy()"
+              (click)="closeDetails()">Close details</button>
+      <portal-desk-card-navigation [order]="reading" [busy]="voteBusy()" (move)="move($event)" />
+    </div>
+    @if (detail(); as application) {
+      <div class="desk-heading desk-detail-heading">
+        <h1 id="detail-heading" aria-live="polite">{{ application.title }}</h1>
+        <dl class="desk-dates review-dates">
+          <div><dt>Submitted</dt><dd><time [attr.datetime]="application.createdAt">{{ date(application.createdAt) }}</time></dd></div>
+          <div><dt>Review deadline</dt><dd>
+            @if (application.reviewDeadline; as deadline) {
+              @if (application.canDecide) {
+                <portal-desk-deadline-badge [deadline]="deadline" [date]="date(deadline)"
+                                            [now]="now()" hintId="card-deadline" />
+              } @else {
+                <time [attr.datetime]="deadline">{{ date(deadline) }}</time>
+              }
+            } @else { <span aria-label="Review deadline unavailable">—</span> }
+          </dd></div>
+          <div><dt>Your decision date</dt><dd>
+            @if (application.decision; as decision) {
+              <time [attr.datetime]="decision.recordedAt">{{ date(decision.recordedAt) }}</time>
+            } @else { <span aria-label="Your decision date unavailable">—</span> }
+          </dd></div>
+        </dl>
+      </div>
+      <div class="review-detail-grid">
+        <section class="desk-panel desk-record review-record" aria-label="Application details">
+          <dl class="application-facts">
+            <div><dt>Amount</dt><dd>{{ amount(application.amount, application.currency) }}</dd></div>
+            <div><dt>Category</dt><dd>{{ application.categoryName }}</dd></div>
+            <div><dt>Cost center</dt><dd>{{ application.costCenterName }}</dd></div>
+          </dl>
+          <h2>Description</h2>
+          <p class="application-text">{{ application.description }}</p>
+        </section>
+        <section class="desk-panel desk-record review-record" aria-labelledby="decision-heading">
+          <h2 id="decision-heading">Your decision</h2>
+          @if (application.decision; as decision) {
+            <div id="recorded-decision" class="decision-receipt" tabindex="-1">
+              <span class="desk-status" [attr.data-status]="decision.outcome === 'APPROVE' ? 'APPROVED' : 'REJECTED'"
+                    role="status">{{ decision.outcome === 'APPROVE' ? 'You approved' : 'You rejected' }}</span>
+              @if (decision.comment?.trim()) {
+                <section class="decision-comment" aria-labelledby="review-comment-heading">
+                  <h3 id="review-comment-heading">Your comment</h3>
+                  <p class="application-text">{{ decision.comment }}</p>
+                </section>
+              }
+            </div>
+          } @else if (application.canDecide) {
+            @if (late()) {
+              <p class="review-late" role="status">The deadline has passed. You can still record a decision while the review is open.</p>
+            }
+            <div class="review-decision application-form">
+              <div class="form-field">
+                <label for="review-comment">Comment <span class="comment-optional">optional</span></label>
+                <textarea id="review-comment" #commentField rows="3" placeholder="Add a note about your decision"
+                          [value]="comment()" [disabled]="voteBusy() || needsVerification()"
+                          (input)="updateComment(commentField.value)"></textarea>
+              </div>
+              @if (voteBusy()) {
+                <p role="status">{{ needsVerification() ? 'Checking your decision…' : 'Recording your decision…' }}</p>
+              }
+              @if (voteError()) {
+                <p class="desk-error" role="alert">{{ voteError() }}</p>
+              }
+              <div class="form-actions">
+                @if (needsVerification()) {
+                  <button id="check-decision" type="button" class="desk-button" [disabled]="voteBusy()"
+                          (click)="checkDecision()">Check decision</button>
+                } @else {
+                  <button id="reject" type="button" class="desk-button review-reject" [disabled]="voteBusy()"
+                          (click)="decide('REJECT')">Reject</button>
+                  <button id="approve" type="button" class="desk-button desk-primary" [disabled]="voteBusy()"
+                          (click)="decide('APPROVE')">Approve</button>
+                }
+              </div>
+            </div>
+          }
+        </section>
+      </div>
+    } @else {
+      <div class="desk-heading desk-detail-heading">
+        <h1 id="detail-heading" tabindex="-1" aria-live="polite">{{ detailError() === 'unavailable' ? 'Application no longer available' : 'Application details' }}</h1>
+      </div>
+      @if (detailError() !== 'unavailable') {
+        <div class="desk-panel desk-record">
+          @if (detailError() === 'load') {
+            <div class="desk-error">
+              <p role="alert">Could not load this application.</p>
+              <button type="button" class="desk-button" (click)="loadDetail()">Retry</button>
+            </div>
+          } @else {
+            <p role="status">Loading application…</p>
+          }
+        </div>
+      }
+    }
+  </section>
+}

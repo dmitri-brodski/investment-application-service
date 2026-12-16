@@ -1,0 +1,50 @@
+.deadline-container {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+
+.review-deadline {
+  display: inline-block;
+  margin: 0;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--desk-table-head);
+  color: var(--desk-accent);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.review-deadline[data-urgency="soon"] {
+  background: #fff2d6;
+  color: #805408;
+}
+
+.review-deadline[data-urgency="urgent"] {
+  background: #fcecf0;
+  color: #a02e43;
+}
+
+.deadline-hint {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 100%;
+  inset-inline-end: var(--deadline-hint-end, 0);
+  inset-inline-start: var(--deadline-hint-start, auto);
+  visibility: hidden;
+  width: max-content;
+  max-width: 11rem;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--desk-header-ink);
+  color: white;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: normal;
+}
+
+.deadline-container:not(.dismissed):is(:hover, :focus-within) .deadline-hint {
+  visibility: visible;
+}

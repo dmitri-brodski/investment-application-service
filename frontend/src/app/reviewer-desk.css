@@ -1,0 +1,94 @@
+.deadline-column {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.review-detail-controls {
+  width: 100%;
+}
+
+.review-dates {
+  --deadline-hint-end: auto;
+  --deadline-hint-start: 0;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr);
+  column-gap: 16px;
+}
+
+.review-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.18fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.review-record {
+  width: 100%;
+}
+
+.review-record .application-facts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 0;
+}
+
+.review-record #decision-heading {
+  padding: 0;
+  border: 0;
+  color: var(--desk-ink);
+  font-size: 15px;
+}
+
+.review-record .review-late {
+  margin-top: 8px;
+  color: var(--desk-muted);
+  font-size: 13px;
+}
+
+.review-decision,
+.decision-receipt {
+  margin-top: 12px;
+}
+
+.comment-optional,
+.decision-comment h3 {
+  color: var(--desk-muted);
+  font-size: 12px;
+}
+
+.comment-optional {
+  margin-inline-start: 4px;
+  font-weight: 450;
+}
+
+.review-reject {
+  color: #a02e43;
+}
+
+.decision-comment {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--desk-border);
+}
+
+.decision-comment h3 {
+  margin: 0 0 4px;
+}
+
+@media (max-width: 600px) {
+  .review-detail-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .review-table .amount-column {
+    display: none;
+  }
+
+  .review-table .amount-summary {
+    display: block;
+  }
+}
+
+@media (max-width: 500px) {
+  .review-dates {
+    grid-template-columns: 1fr;
+  }
+}

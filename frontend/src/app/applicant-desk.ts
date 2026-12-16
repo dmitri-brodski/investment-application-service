@@ -1,17 +1,15 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { Component, DestroyRef, ElementRef, Injector, afterNextRender, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, Subscription, map, of, switchMap } from 'rxjs';
+import { Subscription } from 'rxjs';
 import { ApplicationCreate } from './application-create';
 import { ApplicantApi, ApplicantDetails, ApplicantQuery, ApplicantRow, ApplicationStatus, SubmissionSort } from './applicant-api';
 import { DeskCardNavigation } from './desk-card-navigation';
 import { deskAmountFormat, deskDateFormat } from './desk-format';
-import { DeskPageResult, DeskPageSize, DeskPaging, DeskReadingOrder, returnIndex } from './desk-navigation';
+import { DeskListReturn, DeskPageResult, DeskPageSize, DeskPaging, DeskReadingOrder, loadDeskPage, restoreDeskFocus } from './desk-navigation';
 import { DeskPagination } from './desk-pagination';
 
 type View = 'list' | 'detail' | 'create';
-interface ListReturn { id: string; index: number }
-
 const defaultSort: SubmissionSort = 'SUBMITTED_DESC';
 
 @Component({
@@ -29,7 +27,7 @@ export class ApplicantDesk {
   private listRequest?: Subscription;
   private openingRequest?: Subscription;
   private detailRequest?: Subscription;
-  private listReturn?: ListReturn;
+  private listReturn?: DeskListReturn;
   private formOrigin: 'list' | 'detail' = 'list';
   private formUncertain = false;
 
@@ -97,28 +95,10 @@ export class ApplicantDesk {
     this.listBusy.set(true);
     this.listError.set('');
     const query = this.query();
-    const size = this.paging.size();
     const restore = this.listReturn;
-    const target: Observable<{ id: string | undefined; index: number; page: number }> = restore
-      ? this.api.ids(query).pipe(map((ids) => {
-        const index = returnIndex(ids, restore.id, restore.index);
-        return { id: ids[index], index, page: this.paging.pageFor(index) };
-      }))
-      : of({ id: undefined, index: 0, page: this.paging.page() });
-
-    this.listRequest = target.pipe(
-      switchMap(({ id, index, page }) => this.api.list(query, page, size).pipe(
-        switchMap((result) => {
-          if (page > 0 && result.items.length === 0) {
-            return this.api.list(query, Math.max(0, result.totalPages - 1), size).pipe(
-              map((last) => ({ result: last, id: last.items.at(-1)?.id })),
-            );
-          }
-          const nearest = Math.min(index % size, result.items.length - 1);
-          const focused = result.items.find((row) => row.id === id) ?? result.items[nearest];
-          return of({ result, id: focused?.id });
-        }),
-      )),
+    this.listRequest = loadDeskPage(
+      this.paging, (page, size) => this.api.list(query, page, size), () => this.api.ids(query), restore,
+    ).pipe(
       takeUntilDestroyed(this.destroyRef),
     ).subscribe({
       next: ({ result, id }) => {
@@ -126,7 +106,7 @@ export class ApplicantDesk {
         this.list.set(result);
         this.listBusy.set(false);
         this.listReturn = undefined;
-        if (restore) this.focusAfterRender(id ? this.rowSelector(id) : '#applications-heading');
+        if (restore) restoreDeskFocus(this.element, this.injector, id, '#applications-heading');
       },
       error: () => {
         this.listBusy.set(false);
@@ -244,10 +224,6 @@ export class ApplicantDesk {
 
   private query(): ApplicantQuery {
     return { status: this.filter(), sort: this.sort() };
-  }
-
-  private rowSelector(id: string): string {
-    return `tr[data-id="${id}"] .application-title`;
   }
 
   private focusAfterRender(selector: string): void {

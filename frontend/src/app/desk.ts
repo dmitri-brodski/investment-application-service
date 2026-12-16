@@ -1,18 +1,14 @@
-import { Component, ElementRef, afterNextRender, inject, input, viewChild } from '@angular/core';
+import { Component, inject, input } from '@angular/core';
 import { ApplicantDesk } from './applicant-desk';
 import { PortalRole, PortalSession } from './portal-session';
+import { ReviewerDesk } from './reviewer-desk';
 
 @Component({
-  imports: [ApplicantDesk],
+  imports: [ApplicantDesk, ReviewerDesk],
   templateUrl: './desk.html',
   styleUrl: './desk.css',
 })
 export class DeskPage {
   protected readonly session = inject(PortalSession);
-  private readonly heading = viewChild<ElementRef<HTMLHeadingElement>>('heading');
   readonly role = input.required<PortalRole>();
-
-  constructor() {
-    afterNextRender(() => this.heading()?.nativeElement.focus());
-  }
 }
