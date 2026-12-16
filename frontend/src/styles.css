@@ -1,0 +1,27 @@
+:root {
+  color-scheme: light;
+  color: #26352e;
+  font-family: system-ui, sans-serif;
+  font-synthesis: none;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+button, input {
+  font: inherit;
+}
+
+button:enabled {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid #346879;
+  outline-offset: 3px;
+}

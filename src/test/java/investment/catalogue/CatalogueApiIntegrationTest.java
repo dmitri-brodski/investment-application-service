@@ -36,6 +36,7 @@ import tools.jackson.databind.ObjectMapper;
 @Tag("postgres")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class CatalogueApiIntegrationTest {
+    private static final String PORTAL_HEADER = "X-Investment-Portal";
     private static final UUID EQUIPMENT_ID = UUID.fromString("3a77859a-d165-46b8-a847-5c8d3022d4c5");
     private static final UUID TECHNOLOGY_ID = UUID.fromString("a62d5d21-3f03-45e6-b812-a51526d57495");
     private static final UUID ENGINEERING_ID = UUID.fromString("6ee4e320-6c73-45b5-8586-b79a946004e2");
@@ -82,8 +83,10 @@ class CatalogueApiIntegrationTest {
                 ]
                 """.formatted(EQUIPMENT_ID, OPERATIONS_ID, TECHNOLOGY_ID, ENGINEERING_ID, OPERATIONS_ID)));
 
-        var csrfResponse = send(request("/api/v1/csrf").header("Authorization", authorization).GET());
+        var csrfResponse = send(request("/api/v1/csrf").header("Authorization", authorization)
+                .header(PORTAL_HEADER, "1").GET());
         assertThat(csrfResponse.statusCode()).isEqualTo(200);
+        assertNoStore(csrfResponse);
         var payload = json.readTree(csrfResponse.body());
         assertThat(payload.size()).isEqualTo(2);
         var token = payload.get("token").asString();
@@ -95,10 +98,12 @@ class CatalogueApiIntegrationTest {
 
         var testWrite = request("/api/v1/test-write").header("Authorization", authorization);
         var cookiePair = cookie.split(";", 2)[0];
+        assertThat(token).isNotEqualTo(cookiePair.substring("XSRF-TOKEN=".length()));
 
         assertCsrfRejected(send(testWrite.copy().header("Cookie", cookiePair).POST(HttpRequest.BodyPublishers.noBody())));
         assertCsrfRejected(send(testWrite.copy().header(headerName, token).POST(HttpRequest.BodyPublishers.noBody())));
-        assertCsrfRejected(send(testWrite.copy().header("Cookie", cookiePair).header(headerName, "invalid")
+        assertCsrfRejected(send(testWrite.copy().header(PORTAL_HEADER, "1")
+                .header("Cookie", cookiePair).header(headerName, "invalid")
                 .POST(HttpRequest.BodyPublishers.noBody())));
 
         var validWrite = send(testWrite.header("Cookie", cookiePair).header(headerName, token)
@@ -106,8 +111,31 @@ class CatalogueApiIntegrationTest {
         assertThat(validWrite.statusCode()).isEqualTo(204);
     }
 
+    @ParameterizedTest
+    @CsvSource({"requester, requester-demo, REQUESTER", "approver, approver-demo, APPROVER"})
+    void portalSignInReturnsOnlyTheAssignedRole(String username, String password, String role) throws Exception {
+        var response = send(request("/api/v1/me").header(PORTAL_HEADER, "1")
+                .header("Authorization", basic(username, password)).GET());
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(response.body())).isEqualTo(json.readTree("{\"role\":\"" + role + "\"}"));
+        assertNoStore(response);
+    }
+
+    @Test
+    void portalAuthenticationFailuresDoNotChallenge() throws Exception {
+        assertPortalUnauthorized(send(request("/api/v1/me").header(PORTAL_HEADER, "1").GET()));
+        assertPortalUnauthorized(send(request("/api/v1/me").header(PORTAL_HEADER, "1")
+                .header("Authorization", basic("requester", "incorrect")).GET()));
+        assertPortalUnauthorized(send(request("/api/v1/test-write").header(PORTAL_HEADER, "1")
+                .POST(HttpRequest.BodyPublishers.noBody())));
+    }
+
     @Test
     void anonymousAndInvalidCredentialsReceiveABasicChallenge() throws Exception {
+        assertBasicChallenge(send(request("/api/v1/me").GET()));
+        assertBasicChallenge(send(request("/api/v1/me").header(PORTAL_HEADER, "0")
+                .header("Authorization", basic("requester", "incorrect")).GET()));
         assertBasicChallenge(send(request("/api/v1/categories").GET()));
         assertBasicChallenge(send(request("/api/v1/csrf").GET()));
         assertBasicChallenge(send(request("/api/v1/test-write").POST(HttpRequest.BodyPublishers.noBody())));
@@ -153,12 +181,25 @@ class CatalogueApiIntegrationTest {
     private void assertCsrfRejected(HttpResponse<String> response) throws Exception {
         assertThat(response.statusCode()).isEqualTo(403);
         assertThat(json.readTree(response.body()).get("code").asString()).isEqualTo("CSRF_INVALID");
+        assertNoStore(response);
+    }
+
+    private void assertPortalUnauthorized(HttpResponse<String> response) {
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(response.headers().firstValue("WWW-Authenticate")).isEmpty();
+        assertNoStore(response);
+    }
+
+    private void assertNoStore(HttpResponse<?> response) {
+        assertThat(response.headers().firstValue("Cache-Control")).hasValueSatisfying(
+                value -> assertThat(value).contains("no-store"));
     }
 
     private void assertBasicChallenge(HttpResponse<String> response) {
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.headers().firstValue("WWW-Authenticate").orElseThrow())
                 .startsWith("Basic realm=\"investment-application-service\"");
+        assertNoStore(response);
     }
 
     private static String basic(String username, String password) {

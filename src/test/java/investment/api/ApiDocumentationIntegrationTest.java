@@ -46,13 +46,13 @@ class ApiDocumentationIntegrationTest {
     }
 
     @Test
-    void specDescribesEightOperationsAndTheirSecurityAndResponses() throws Exception {
+    void specDescribesNineOperationsAndTheirSecurityAndResponses() throws Exception {
         var response = get("/v3/api-docs", true);
         assertThat(response.statusCode()).isEqualTo(200);
         var spec = json.readTree(response.body());
         var paths = spec.path("paths");
         assertThat(paths.propertyNames()).containsExactlyInAnyOrder(
-                "/api/v1/categories", "/api/v1/csrf", "/api/v1/applications", "/api/v1/applications/{id}",
+                "/api/v1/categories", "/api/v1/csrf", "/api/v1/me", "/api/v1/applications", "/api/v1/applications/{id}",
                 "/api/v1/applications/{id}/decisions", "/api/v1/notifications", "/api/v1/notifications/{id}");
         assertThat(spec.at("/components/securitySchemes/httpBasic/scheme").asString()).isEqualTo("basic");
         assertThat(spec.at("/components/securitySchemes/csrfToken/name").asString()).isEqualTo("X-XSRF-TOKEN");
@@ -60,6 +60,7 @@ class ApiDocumentationIntegrationTest {
 
         assertOperation(paths, "/categories", "get", "200");
         assertOperation(paths, "/csrf", "get", "200");
+        assertOperation(paths, "/me", "get", "200");
         assertOperation(paths, "/applications", "get", "200", "400");
         assertOperation(paths, "/applications", "post", "201", "400", "403", "415");
         assertOperation(paths, "/applications/{id}", "get", "200", "400", "404");

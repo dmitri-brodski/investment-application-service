@@ -1,0 +1,13 @@
+@if (session.role() === role()) {
+  <div class="desk" [class.review]="role() === 'APPROVER'">
+    <header>
+      <div class="desk-frame desk-header">
+        <span>{{ role() === 'APPROVER' ? 'Review Desk' : 'Investment Desk' }}</span>
+        <button type="button" (click)="session.signOut()">Sign out</button>
+      </div>
+    </header>
+    <main class="desk-frame">
+      <h1 #heading tabindex="-1">{{ role() === 'APPROVER' ? 'Your Work' : 'My applications' }}</h1>
+    </main>
+  </div>
+}

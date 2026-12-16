@@ -1,0 +1,17 @@
+<main class="entry">
+  <div class="entry-content">
+    <h1>Sign in to Investment Portal</h1>
+    <form [formGroup]="form" (ngSubmit)="signIn()" autocomplete="off" ngNativeValidate>
+      <label for="username">Username</label>
+      <input #username id="username" type="text" formControlName="username"
+        autocomplete="off" autocapitalize="none" spellcheck="false" required>
+      <label for="password">Password</label>
+      <input #password id="password" type="password" formControlName="password"
+        autocomplete="off" required>
+      @if (message()) {
+        <p class="error" role="alert">{{ message() }}</p>
+      }
+      <button type="submit" [disabled]="pending()">{{ pending() ? 'Signing in…' : 'Sign in' }}</button>
+    </form>
+  </div>
+</main>

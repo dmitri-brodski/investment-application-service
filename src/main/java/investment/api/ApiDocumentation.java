@@ -69,7 +69,7 @@ class ApiDocumentation {
             op.getResponses()
                     .addApiResponse("401", new ApiResponse().description("Missing or invalid HTTP Basic credentials.")
                             .addHeaderObject("WWW-Authenticate", new Header().schema(new StringSchema())
-                                    .description("HTTP Basic challenge.")))
+                                    .description("HTTP Basic challenge, omitted for X-Investment-Portal: 1.")))
                     .addApiResponse("405", new ApiResponse().description("HTTP method is unsupported for this route.")
                             .addHeaderObject("Allow", new Header().schema(new StringSchema())
                                     .description("Supported HTTP methods.")))
@@ -85,7 +85,7 @@ class ApiDocumentation {
                         .addApiResponse("403", forbidden)
                         .addApiResponse("415", new ApiResponse().description("The request body must be application/json."));
             }
-            if (!path.equals("/api/v1/categories") && !path.equals("/api/v1/csrf")) {
+            if (!Set.of("/api/v1/categories", "/api/v1/csrf", "/api/v1/me").contains(path)) {
                 addValidationError(op);
             }
             if (path.contains("{id}")) {

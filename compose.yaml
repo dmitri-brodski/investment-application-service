@@ -1,4 +1,11 @@
 services:
+  web:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8081}:80"
+    depends_on:
+      - app
+
   app:
     build: .
     environment:
