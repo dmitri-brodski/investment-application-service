@@ -1,7 +1,6 @@
 package investment.applications;
 
 import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -12,15 +11,25 @@ import java.util.UUID;
 public interface Applications {
     Details submit(Actor actor, Submission submission);
 
-    Page list(Actor actor, Status status, int page, int size);
+    Page list(Actor actor, Query query, int page, int size);
+
+    List<UUID> orderedIds(Actor actor, Query query);
 
     Optional<Details> find(Actor actor, UUID id);
+
+    Optional<ReviewDetails> findReview(Actor actor, UUID id);
 
     DecisionResult recordDecision(Actor actor, UUID applicationId, Vote vote);
 
     enum Currency { EUR, USD }
 
     enum Status { PENDING, APPROVED, REJECTED }
+
+    enum ReviewState { WAITING, APPROVED, REJECTED }
+
+    enum Sort { SUBMITTED_ASC, SUBMITTED_DESC, DEADLINE_ASC, DEADLINE_DESC }
+
+    record Query(Status status, ReviewState reviewState, Sort sort) {}
 
     enum Outcome { APPROVE, REJECT }
 
@@ -39,13 +48,23 @@ public interface Applications {
                       UUID categoryId, UUID costCenterId) {}
 
     record Summary(UUID id, String title, BigDecimal amount, Currency currency, Status status,
-                   BigInteger requiredApprovals, long approvalCount, Instant createdAt, Instant reviewDeadline) {}
+                   Instant createdAt, Instant reviewDeadline) {}
 
     record Details(Summary application, String description, UUID categoryId, String categoryName,
-                   UUID costCenterId, String costCenterName, int reviewPeriodDays, List<Decision> decisions,
-                   ResolutionReason resolutionReason) {
+                   UUID costCenterId, String costCenterName, List<String> comments,
+                   ResolutionReason resolutionReason, Instant finalizedAt) {
         public Details {
-            decisions = List.copyOf(decisions);
+            comments = List.copyOf(comments);
+        }
+    }
+
+    record ReviewDetails(UUID id, String title, BigDecimal amount, Currency currency, String description,
+                         UUID categoryId, String categoryName, UUID costCenterId, String costCenterName,
+                         Instant createdAt, Instant reviewDeadline, PersonalDecision decision) {}
+
+    record PersonalDecision(Outcome outcome, String comment, Instant recordedAt) {
+        public static PersonalDecision from(Decision decision) {
+            return new PersonalDecision(decision.outcome(), decision.comment(), decision.recordedAt());
         }
     }
 
@@ -55,10 +74,10 @@ public interface Applications {
 
     sealed interface DecisionResult permits RecordedDecision, DecisionFailure {}
 
-    record RecordedDecision(Decision decision, Status applicationStatus, boolean replay) implements DecisionResult {}
+    record RecordedDecision(PersonalDecision decision, boolean replay) implements DecisionResult {}
 
     enum DecisionFailure implements DecisionResult {
-        APPLICATION_NOT_FOUND, DECISION_ALREADY_RECORDED, APPLICATION_ALREADY_FINAL
+        APPLICATION_UNAVAILABLE, DECISION_ALREADY_RECORDED
     }
 
     record Page(List<Summary> items, int page, int size, long totalElements, long totalPages) {
@@ -80,7 +99,5 @@ public interface Applications {
         }
     }
 
-    class SubmissionForbidden extends RuntimeException {}
-
-    class DecisionForbidden extends RuntimeException {}
+    class AccessForbidden extends RuntimeException {}
 }

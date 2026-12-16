@@ -7,6 +7,7 @@ import investment.applications.ApplicationFinalizedEvent;
 import investment.applications.Applications;
 import investment.applications.domain.InvestmentApplication;
 import investment.applications.persistence.ApplicationStore;
+import investment.applications.persistence.ApplicationStore.Visibility;
 import investment.catalogue.Catalogue;
 import investment.security.ApproverDirectory;
 import java.time.Instant;
@@ -35,9 +36,7 @@ class ApplicationService implements Applications {
     @Override
     @Transactional
     public Details submit(Actor actor, Submission submission) {
-        if (actor.role() != Role.REQUESTER) {
-            throw new SubmissionForbidden();
-        }
+        requireRequester(actor);
         var application = InvestmentApplication.submit(actor.id(), submission, clock.instant());
         var selection = catalogue.findSelection(application.categoryId(), application.costCenterId())
                 .orElseThrow(() -> new InvalidInput(Map.of("costCenterId", "Not available for the selected category")));
@@ -50,26 +49,24 @@ class ApplicationService implements Applications {
     @Override
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public DecisionResult recordDecision(Actor actor, UUID applicationId, Vote vote) {
-        if (actor.role() != Role.APPROVER) {
-            throw new DecisionForbidden();
-        }
+        requireReviewer(actor);
         validateVote(vote);
 
         var locked = applications.lock(applicationId);
         if (locked.isEmpty()) {
-            return DecisionFailure.APPLICATION_NOT_FOUND;
+            return DecisionFailure.APPLICATION_UNAVAILABLE;
         }
         var application = locked.get();
         var existing = applications.findDecision(applicationId, actor.id());
         if (existing.isPresent()) {
             var decision = existing.get();
             if (decision.outcome() == vote.outcome() && Objects.equals(decision.comment(), vote.comment())) {
-                return new RecordedDecision(decision, application.status(), true);
+                return new RecordedDecision(PersonalDecision.from(decision), true);
             }
             return DecisionFailure.DECISION_ALREADY_RECORDED;
         }
         if (application.status() != Status.PENDING) {
-            return DecisionFailure.APPLICATION_ALREADY_FINAL;
+            return DecisionFailure.APPLICATION_UNAVAILABLE;
         }
 
         Instant now = currentTime();
@@ -80,7 +77,7 @@ class ApplicationService implements Applications {
         if (status != Status.PENDING) {
             finalizeReview(application, now, status, null);
         }
-        return new RecordedDecision(decision, status, false);
+        return new RecordedDecision(PersonalDecision.from(decision), false);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -100,7 +97,7 @@ class ApplicationService implements Applications {
 
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Page list(Actor actor, Status status, int page, int size) {
+    public Page list(Actor actor, Query query, int page, int size) {
         var errors = new LinkedHashMap<String, String>();
         if (page < 0) {
             errors.put("page", "Must be zero or greater");
@@ -112,26 +109,92 @@ class ApplicationService implements Applications {
             throw new InvalidInput(errors);
         }
 
-        UUID requesterId = requesterFilter(actor);
-        long totalElements = applications.count(requesterId, status);
+        var visibility = visibility(actor, query);
+        long totalElements = applications.count(visibility);
         long offset = (long) page * size;
-        var rows = offset >= totalElements ? List.<InvestmentApplication>of()
-                : applications.list(requesterId, status, size, offset);
-        var counts = applications.countApprovals(rows.stream().map(InvestmentApplication::id).toList());
-        var items = rows.stream().map(application -> summary(application, counts.getOrDefault(application.id(), 0L)))
-                .toList();
-        long totalPages = Math.ceilDiv(totalElements, size);
-        return new Page(items, page, size, totalElements, totalPages);
+        var items = offset >= totalElements ? List.<Summary>of()
+                : applications.list(visibility, size, offset).stream().map(ApplicationService::summary).toList();
+        return new Page(items, page, size, totalElements, Math.ceilDiv(totalElements, size));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UUID> orderedIds(Actor actor, Query query) {
+        return applications.orderedIds(visibility(actor, query));
     }
 
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Optional<Details> find(Actor actor, UUID id) {
-        return applications.find(id, requesterFilter(actor)).map(application -> {
-            var selection = catalogue.findSelection(application.categoryId(), application.costCenterId())
-                    .orElseThrow(() -> new IllegalStateException("Stored application selection is unavailable"));
-            return details(application, selection, applications.decisionHistory(id));
+        requireRequester(actor);
+        return applications.findOwned(id, actor.id()).map(application -> {
+            var comments = application.status() == Status.PENDING ? List.<String>of() : applications.decisionComments(id);
+            return details(application, selection(application), comments);
         });
+    }
+
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Optional<ReviewDetails> findReview(Actor actor, UUID id) {
+        requireReviewer(actor);
+        return applications.find(id).flatMap(application -> {
+            var personal = applications.findDecision(id, actor.id()).map(PersonalDecision::from);
+            if (application.status() != Status.PENDING && personal.isEmpty()) {
+                return Optional.empty();
+            }
+            var selection = selection(application);
+            return Optional.of(new ReviewDetails(application.id(), application.title(), application.amount(),
+                    application.currency(), application.description(), application.categoryId(), selection.categoryName(),
+                    application.costCenterId(), selection.costCenterName(), application.createdAt(),
+                    application.reviewDeadline(), personal.orElse(null)));
+        });
+    }
+
+    private Catalogue.Selection selection(InvestmentApplication application) {
+        return catalogue.findSelection(application.categoryId(), application.costCenterId())
+                .orElseThrow(() -> new IllegalStateException("Stored application selection is unavailable"));
+    }
+
+    private Visibility visibility(Actor actor, Query query) {
+        ReviewState state = query.reviewState();
+        if (actor.role() == Role.REQUESTER) {
+            if (state != null) {
+                throw new InvalidInput(Map.of("reviewState", "Available to reviewers only"));
+            }
+        } else {
+            requireReviewer(actor);
+            if (query.status() != null) {
+                throw new InvalidInput(Map.of("status", "Available to applicants only"));
+            }
+            if (state == null) {
+                state = ReviewState.WAITING;
+            }
+        }
+
+        Sort sort = query.sort();
+        boolean waiting = state == ReviewState.WAITING;
+        if (sort == null) {
+            sort = waiting ? Sort.DEADLINE_ASC : Sort.SUBMITTED_DESC;
+        }
+        boolean deadlineOrder = sort == Sort.DEADLINE_ASC || sort == Sort.DEADLINE_DESC;
+        if (deadlineOrder != waiting) {
+            throw new InvalidInput(Map.of("sort", waiting
+                    ? "Use DEADLINE_ASC or DEADLINE_DESC for the waiting queue"
+                    : "Use SUBMITTED_ASC or SUBMITTED_DESC for this filter"));
+        }
+        return Visibility.forActor(actor, new Query(query.status(), state, sort));
+    }
+
+    private static void requireRequester(Actor actor) {
+        if (actor.role() != Role.REQUESTER) {
+            throw new AccessForbidden();
+        }
+    }
+
+    private void requireReviewer(Actor actor) {
+        if (actor.role() != Role.APPROVER || !approvers.enabledApproverIds().contains(actor.id())) {
+            throw new AccessForbidden();
+        }
     }
 
     private static void validateVote(Vote vote) {
@@ -156,24 +219,15 @@ class ApplicationService implements Applications {
                 application.id(), application.requesterId(), now, status, reason));
     }
 
-    private static UUID requesterFilter(Actor actor) {
-        return switch (actor.role()) {
-            case REQUESTER -> actor.id();
-            case APPROVER -> null;
-        };
-    }
-
-    private static Summary summary(InvestmentApplication application, long approvalCount) {
+    private static Summary summary(InvestmentApplication application) {
         return new Summary(application.id(), application.title(), application.amount(), application.currency(),
-                application.status(), application.requiredApprovals(), approvalCount, application.createdAt(),
-                application.reviewDeadline());
+                application.status(), application.createdAt(), application.reviewDeadline());
     }
 
     private static Details details(InvestmentApplication application, Catalogue.Selection selection,
-                                   List<Decision> decisions) {
-        long approvalCount = decisions.stream().filter(decision -> decision.outcome() == Outcome.APPROVE).count();
-        return new Details(summary(application, approvalCount), application.description(), application.categoryId(),
-                selection.categoryName(), application.costCenterId(), selection.costCenterName(), REVIEW_PERIOD_DAYS,
-                decisions, application.resolutionReason());
+                                   List<String> comments) {
+        return new Details(summary(application), application.description(), application.categoryId(),
+                selection.categoryName(), application.costCenterId(), selection.costCenterName(), comments,
+                application.resolutionReason(), application.finalizedAt());
     }
 }

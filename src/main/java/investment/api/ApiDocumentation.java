@@ -6,14 +6,17 @@ import io.swagger.v3.oas.models.Operation;
 import io.swagger.v3.oas.models.headers.Header;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.media.BooleanSchema;
+import io.swagger.v3.oas.models.media.ComposedSchema;
 import io.swagger.v3.oas.models.media.Content;
 import io.swagger.v3.oas.models.media.MediaType;
+import io.swagger.v3.oas.models.media.NumberSchema;
 import io.swagger.v3.oas.models.media.ObjectSchema;
 import io.swagger.v3.oas.models.media.StringSchema;
 import io.swagger.v3.oas.models.responses.ApiResponse;
 import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.swagger.v3.oas.models.servers.Server;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Set;
 import org.springdoc.core.customizers.OpenApiCustomizer;
@@ -42,7 +45,7 @@ class ApiDocumentation {
     }
 
     @Bean
-    OpenApiCustomizer documentJsonNodeFields() {
+    OpenApiCustomizer documentRequestFields() {
         return api -> {
             // The controllers inspect JsonNode to reject coerced numbers, strings and booleans.
             var schemas = api.getComponents().getSchemas();
@@ -50,6 +53,15 @@ class ApiDocumentation {
             comment.setTypes(Set.of("string", "null"));
             comment.setDescription("Omission and null are equivalent.");
             schemas.get("DecisionRequest").addProperty("comment", comment);
+
+            var decimalNumber = new NumberSchema();
+            decimalNumber.setMinimum(new BigDecimal("0.01"));
+            decimalNumber.setMultipleOf(new BigDecimal("0.01"));
+            var amount = new ComposedSchema();
+            amount.setDescription("Positive decimal with up to two fractional digits. Prefer decimal text for full precision.");
+            amount.setAnyOf(List.of(new StringSchema(), decimalNumber));
+            amount.setExample("930.00");
+            schemas.get("SubmissionRequest").addProperty("amount", amount);
 
             var read = new BooleanSchema();
             read.setEnum(List.of(true));
@@ -88,17 +100,18 @@ class ApiDocumentation {
             if (!Set.of("/api/v1/categories", "/api/v1/csrf", "/api/v1/me").contains(path)) {
                 addValidationError(op);
             }
-            if (path.contains("{id}")) {
-                boolean notification = path.startsWith("/api/v1/notifications");
-                op.getResponses().addApiResponse("404", jsonError(
-                        notification ? "The notification is missing or outside the caller's inbox."
-                                : "The application is missing or outside the caller's access.",
-                        errorMessage(notification ? "NOTIFICATION_NOT_FOUND" : "APPLICATION_NOT_FOUND")));
-            }
-            if (path.endsWith("/decisions")) {
-                op.getResponses().addApiResponse("409", jsonError(
-                        "The vote differs from the stored decision, or the application is already final.",
-                        errorMessage("DECISION_ALREADY_RECORDED", "APPLICATION_ALREADY_FINAL")));
+            if (path.equals("/api/v1/notifications/{id}")) {
+                op.getResponses().addApiResponse("404", jsonError("The notification is missing or outside the caller's inbox.",
+                        errorMessage("NOTIFICATION_NOT_FOUND")));
+            } else if (path.equals("/api/v1/applications/{id}/decisions")) {
+                op.getResponses()
+                        .addApiResponse("404", jsonError("The application is unavailable to the reviewer.",
+                                errorMessage("APPLICATION_UNAVAILABLE")))
+                        .addApiResponse("409", jsonError("The vote differs from the caller's stored decision.",
+                                errorMessage("DECISION_ALREADY_RECORDED")));
+            } else if (path.equals("/api/v1/applications/{id}")) {
+                op.getResponses().addApiResponse("404", jsonError("The application is unavailable to the caller.",
+                        errorMessage("APPLICATION_NOT_FOUND", "APPLICATION_UNAVAILABLE")));
             }
         }));
     }

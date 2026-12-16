@@ -9,8 +9,24 @@ import org.springframework.data.jpa.repository.Query;
 
 interface ApplicationRows extends JpaRepository<ApplicationRow, UUID> {
     String VISIBLE_FILTER = """
-            WHERE (CAST(:requesterId AS uuid) IS NULL OR requester_id = :requesterId)
-              AND (CAST(:status AS text) IS NULL OR status = :status)
+            FROM applications a
+            LEFT JOIN application_decisions d ON d.application_id = a.id AND d.approver_id = :approverId
+            WHERE (CAST(:requesterId AS uuid) IS NULL OR a.requester_id = :requesterId)
+              AND (CAST(:status AS text) IS NULL OR a.status = :status)
+              AND CASE CAST(:reviewState AS text)
+                    WHEN 'WAITING' THEN a.status = 'PENDING' AND d.id IS NULL
+                    WHEN 'APPROVED' THEN d.outcome = 'APPROVE'
+                    WHEN 'REJECTED' THEN d.outcome = 'REJECT'
+                    ELSE CAST(:reviewState AS text) IS NULL
+                  END
+            """;
+
+    String VISIBLE_ORDER = """
+            ORDER BY CASE WHEN :sort = 'SUBMITTED_ASC' THEN a.created_at END ASC,
+                     CASE WHEN :sort = 'SUBMITTED_DESC' THEN a.created_at END DESC,
+                     CASE WHEN :sort = 'DEADLINE_ASC' THEN a.review_deadline END ASC,
+                     CASE WHEN :sort = 'DEADLINE_DESC' THEN a.review_deadline END DESC,
+                     a.id ASC
             """;
 
     Optional<ApplicationRow> findByIdAndRequesterId(UUID id, UUID requesterId);
@@ -23,12 +39,13 @@ interface ApplicationRows extends JpaRepository<ApplicationRow, UUID> {
             """, nativeQuery = true)
     List<UUID> findDueReviewIds(Instant cutoff, int limit);
 
-    @Query(value = "SELECT count(*) FROM applications " + VISIBLE_FILTER, nativeQuery = true)
-    long countVisible(UUID requesterId, String status);
+    @Query(value = "SELECT count(*) " + VISIBLE_FILTER, nativeQuery = true)
+    long countVisible(UUID requesterId, UUID approverId, String status, String reviewState);
 
-    @Query(value = "SELECT * FROM applications " + VISIBLE_FILTER + """
-            ORDER BY created_at DESC, id ASC
-            LIMIT :size OFFSET :offset
-            """, nativeQuery = true)
-    List<ApplicationRow> findVisible(UUID requesterId, String status, int size, long offset);
+    @Query(value = "SELECT a.* " + VISIBLE_FILTER + VISIBLE_ORDER + "LIMIT :size OFFSET :offset", nativeQuery = true)
+    List<ApplicationRow> findVisible(UUID requesterId, UUID approverId, String status, String reviewState,
+                                     String sort, int size, long offset);
+
+    @Query(value = "SELECT a.id " + VISIBLE_FILTER + VISIBLE_ORDER, nativeQuery = true)
+    List<UUID> findVisibleIds(UUID requesterId, UUID approverId, String status, String reviewState, String sort);
 }
