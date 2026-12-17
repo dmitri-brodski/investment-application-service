@@ -86,24 +86,39 @@ Use a Java 21 JDK to build and test the backend locally. From the repository roo
 
 #### Start a test database
 
-The integration tests use a real PostgreSQL database to check how the service works. Start a fresh database so the tests can write data separately from the demo. Run all three steps in the same shell.
+The integration tests use a real PostgreSQL database to check how the service works. Start a fresh database so the tests can write data separately from the demo. Use the same shell for setup, tests, and cleanup.
 
 ```sh
-test_db=$(docker run --rm -d -p 127.0.0.1:15432:5432 \
+test_db=$(docker run --rm -d -p 127.0.0.1::5432 \
   -e POSTGRES_DB=investment_test -e POSTGRES_USER=investment \
-  -e POSTGRES_PASSWORD=investment postgres:17.2)
-
+  -e POSTGRES_PASSWORD=investment postgres:17.2) &&
+test_db_address=$(docker port "$test_db" 5432/tcp) &&
 docker exec "$test_db" pg_isready -h 127.0.0.1 -U investment -d investment_test
 ```
 
-The second command checks whether PostgreSQL accepts connections. If it is still starting, run that check again before continuing.
+Docker assigns an available local port, and `docker port` records the address for the test commands. If PostgreSQL is still starting, repeat the `docker exec` readiness check before continuing.
 
-#### Run the tests and build the JAR
+Once the test database is ready, choose the quick check or the full run below.
 
-The environment variables point Gradle to the test database. `check` runs both the unit and integration tests. `bootJar` builds the executable JAR.
+#### Quick check with core integration tests
+
+Run these three integration tests from the repository root for a quick check of the main workflows. They cover approval by two distinct Reviewers, rejection and what each role can see, and access to each account’s private Inbox.
 
 ```sh
-DATABASE_URL=jdbc:postgresql://127.0.0.1:15432/investment_test \
+DATABASE_URL="jdbc:postgresql://${test_db_address}/investment_test" \
+  POSTGRES_USER=investment POSTGRES_PASSWORD=investment \
+  ./gradlew integrationTest \
+  --tests 'ApplicationsApiIntegrationTest.settlesOnlyAfterDistinctApprovalsAndReplaysTheSamePersonalDecision' \
+  --tests 'ApplicationsApiIntegrationTest.showsPersonalApprovalAfterOverallRejectionAndSharesOnlyAnonymousCommentsWithTheApplicant' \
+  --tests 'NotificationsApiIntegrationTest.readsAndMarksOnlyOwnInboxWithStableFirstTimestampAndIdenticalHiddenAndMissingResponses'
+```
+
+#### Full backend test suite and JAR build
+
+Use this option for a full regression run or when you need the packaged application. It runs all backend unit and integration tests and builds the executable JAR.
+
+```sh
+DATABASE_URL="jdbc:postgresql://${test_db_address}/investment_test" \
   POSTGRES_USER=investment POSTGRES_PASSWORD=investment \
   ./gradlew clean check bootJar
 ```
