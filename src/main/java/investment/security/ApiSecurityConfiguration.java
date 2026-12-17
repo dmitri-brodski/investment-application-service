@@ -13,6 +13,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.www.BasicAuthenticationEntryPoint;
 import org.springframework.security.web.authentication.www.BasicAuthenticationFilter;
@@ -30,6 +31,13 @@ class ApiSecurityConfiguration {
 
     @Bean
     SecurityFilterChain apiSecurity(HttpSecurity http, BasicAuthenticationEntryPoint basicChallenge) throws Exception {
+        AuthenticationEntryPoint authenticationRequired = (request, response, failure) -> {
+            if ("1".equals(request.getHeader("X-Investment-Portal"))) {
+                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                return;
+            }
+            basicChallenge.commence(request, response, failure);
+        };
         var tokenRepository = new CookieCsrfTokenRepository();
         tokenRepository.setCookiePath("/");
         var csrfFilter = new CsrfFilter(tokenRepository);
@@ -37,7 +45,7 @@ class ApiSecurityConfiguration {
         csrfFilter.setAccessDeniedHandler((request, response, denied) -> {
             var authentication = SecurityContextHolder.getContext().getAuthentication();
             if (authentication == null || trustResolver.isAnonymous(authentication)) {
-                basicChallenge.commence(request, response,
+                authenticationRequired.commence(request, response,
                         new InsufficientAuthenticationException("HTTP Basic credentials are required", denied));
                 return;
             }
@@ -46,12 +54,12 @@ class ApiSecurityConfiguration {
 
         return http
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .httpBasic(basic -> basic.authenticationEntryPoint(basicChallenge))
-                // Run CSRF after Basic authentication so unauthenticated writes receive a Basic challenge.
+                .httpBasic(basic -> basic.authenticationEntryPoint(authenticationRequired))
+                // Run CSRF after Basic authentication to distinguish unauthenticated writes from invalid tokens.
                 .csrf(AbstractHttpConfigurer::disable)
                 .addFilterAfter(csrfFilter, BasicAuthenticationFilter.class)
                 .exceptionHandling(errors -> errors
-                        .authenticationEntryPoint(basicChallenge)
+                        .authenticationEntryPoint(authenticationRequired)
                         .accessDeniedHandler((request, response, denied) -> writeForbidden(response, "FORBIDDEN")))
                 .authorizeHttpRequests(requests -> requests
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()

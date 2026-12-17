@@ -5,17 +5,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import investment.InvestmentApplicationService;
+import investment.applications.Applications.AccessForbidden;
 import investment.applications.Applications.Actor;
 import investment.applications.Applications.Currency;
 import investment.applications.Applications.Outcome;
+import investment.applications.Applications.Query;
 import investment.applications.Applications.RecordedDecision;
+import investment.applications.Applications.ResolutionReason;
 import investment.applications.Applications.Role;
 import investment.applications.Applications.Status;
 import investment.applications.Applications.Submission;
 import investment.applications.Applications.Vote;
 import investment.applications.persistence.ApplicationExpiryLease;
 import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -27,15 +29,21 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.InstantSource;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Comparator;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import liquibase.Contexts;
+import liquibase.LabelExpression;
+import liquibase.Liquibase;
+import liquibase.database.jvm.JdbcConnection;
+import liquibase.resource.ClassLoaderResourceAccessor;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -59,6 +67,8 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ContextConfiguration;
@@ -85,9 +95,9 @@ class ApplicationsApiIntegrationTest {
     private static final UUID TECHNOLOGY = UUID.fromString("a62d5d21-3f03-45e6-b812-a51526d57495");
     private static final UUID OPERATIONS = UUID.fromString("a20690a3-dfa3-4a26-8efc-9153d199ddb0");
     private static final UUID ENGINEERING = UUID.fromString("6ee4e320-6c73-45b5-8586-b79a946004e2");
-    private static final Instant CLOCK_INSTANT = Instant.parse("2026-03-28T15:00:00.123456789Z");
-    private static final Instant CREATED_AT = Instant.parse("2026-03-28T15:00:00.123456Z");
-    private static final Instant REVIEW_DEADLINE = Instant.parse("2026-04-04T15:00:00.123456Z");
+    private static final Instant CLOCK_INSTANT = Instant.parse("2026-03-28T12:12:00.123456789Z");
+    private static final Instant CREATED_AT = Instant.parse("2026-03-28T12:12:00.123456Z");
+    private static final Instant REVIEW_DEADLINE = Instant.parse("2026-04-04T12:13:00Z");
     private static final String REQUESTER = basic("requester", "requester-demo");
     private static final String APPROVER = basic("approver", "approver-demo");
     private static final String SECOND_APPROVER = basic("approver2", "approver2-demo");
@@ -160,20 +170,18 @@ class ApplicationsApiIntegrationTest {
         UUID id = UUID.fromString(created.get("id").asString());
         assertThat(response.headers().firstValue("Location")).contains(PATH + "/" + id);
         assertThat(created.propertyNames()).containsExactlyInAnyOrder("id", "title", "description", "amount", "currency",
-                "categoryId", "costCenterId", "status", "requiredApprovals", "approvalCount", "createdAt",
-                "reviewDeadline", "reviewPeriodDays");
+                "categoryId", "categoryName", "costCenterId", "costCenterName", "status", "createdAt",
+                "reviewDeadline", "finalizedAt", "comments");
         assertThat(created.get("title").asString()).isEqualTo("Replace test equipment");
         assertThat(created.get("description").asString()).isEqualTo("Equipment for laboratory testing");
-        assertThat(created.get("amount").decimalValue()).isEqualByComparingTo(amount);
+        assertThat(created.get("amount").isString()).isTrue();
+        assertThat(created.get("amount").asString()).isEqualTo(amount);
         assertThat(created.get("currency").asString()).isEqualTo(currency);
         assertThat(created.get("categoryId").asString()).isEqualTo(EQUIPMENT.toString());
         assertThat(created.get("costCenterId").asString()).isEqualTo(OPERATIONS.toString());
         assertThat(created.get("status").asString()).isEqualTo("PENDING");
-        assertThat(created.get("requiredApprovals").bigIntegerValue()).isEqualTo(new BigInteger(required));
-        assertThat(created.get("approvalCount").asLong()).isZero();
         assertThat(created.get("createdAt").asString()).isEqualTo(CREATED_AT.toString());
         assertThat(created.get("reviewDeadline").asString()).isEqualTo(REVIEW_DEADLINE.toString());
-        assertThat(created.get("reviewPeriodDays").asInt()).isEqualTo(7);
 
         var stored = jdbc.queryForMap("""
                 SELECT amount, currency, applied_rate, required_approvals, requester_id, created_at, review_deadline
@@ -191,8 +199,9 @@ class ApplicationsApiIntegrationTest {
         created.propertyNames().forEach(field -> assertThat(details.get(field)).isEqualTo(created.get(field)));
         assertThat(details.get("categoryName").asString()).isEqualTo("Equipment");
         assertThat(details.get("costCenterName").asString()).isEqualTo("Operations");
-        assertThat(details.get("decisions").isArray()).isTrue();
-        assertThat(details.get("decisions").size()).isZero();
+        assertThat(details.get("finalizedAt").isNull()).isTrue();
+        assertThat(details.get("comments").isArray()).isTrue();
+        assertThat(details.get("comments").size()).isZero();
         assertThat(details.has("resolutionReason")).isFalse();
     }
 
@@ -220,6 +229,149 @@ class ApplicationsApiIntegrationTest {
         assertTablesEmpty();
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "2026-03-28T15:12:00Z, 2026-04-04T15:12:00Z",
+        "2026-03-28T15:12:01Z, 2026-04-04T15:13:00Z"
+    })
+    void roundsNewDeadlinesUpToTheMinuteWithoutChangingSubmissionTime(Instant submittedAt, Instant deadline)
+            throws Exception {
+        clock.now = submittedAt;
+        UUID id = submitForVotes("1000.00");
+        var stored = jdbc.queryForMap("SELECT created_at, review_deadline, finalized_at FROM applications WHERE id = ?",
+                id);
+        assertThat(((Timestamp) stored.get("created_at")).toInstant()).isEqualTo(submittedAt);
+        assertThat(((Timestamp) stored.get("review_deadline")).toInstant()).isEqualTo(deadline);
+        assertThat(stored.get("finalized_at")).isNull();
+    }
+
+    @Test
+    void appliesTheUtf16DescriptionLimitToNewSubmissionsAndReadsExistingLongerDescriptions() throws Exception {
+        String boundary = "🦊".repeat(500);
+        String existing = boundary + "a";
+        var body = json.readTree(body("UTF-16 description", "1.00", "EUR", EQUIPMENT, OPERATIONS)).asObject();
+        body.put("description", existing);
+        assertValidation(submit(REQUESTER, body.toString()), "description");
+        assertTablesEmpty();
+
+        body.put("description", boundary);
+        var response = submit(REQUESTER, body.toString());
+        assertThat(response.statusCode()).isEqualTo(201);
+        var created = json.readTree(response.body());
+        assertThat(created.get("description").asString()).isEqualTo(boundary);
+
+        UUID id = UUID.fromString(created.get("id").asString());
+        jdbc.update("UPDATE applications SET description = ? WHERE id = ?", existing, id);
+        assertThat(getJson(PATH + "/" + id, REQUESTER).get("description").asString()).isEqualTo(existing);
+    }
+
+    @Test
+    void returnsNullFinalizationForHistoricalClosureWithoutATimestamp() throws Exception {
+        UUID id = insertLegacyApplication(jdbc, Status.REJECTED, ResolutionReason.REVIEW_EXPIRED);
+        var applicant = getJson(PATH + "/" + id, REQUESTER);
+        assertThat(applicant.get("status").asString()).isEqualTo("REJECTED");
+        assertThat(applicant.get("finalizedAt").isNull()).isTrue();
+        assertThat(applicant.get("reviewDeadline").asString()).isEqualTo(CREATED_AT.plus(Duration.ofDays(7)).toString());
+        assertCode(get(PATH + "/" + id, APPROVER), 404, "APPLICATION_UNAVAILABLE");
+    }
+
+    @Test
+    void backfillsOnlyReliableFinalizationEventsAndReconcilesOldWritersDuringRollout() throws Exception {
+        String schema = SCHEMA + "_upgrade";
+        database.execute("CREATE SCHEMA " + schema);
+        var source = new DriverManagerDataSource(database.url(), database.username(), database.password());
+        source.setSchema(schema);
+        var legacy = new JdbcTemplate(source);
+        try (var liquibase = new Liquibase("db/changelog/db.changelog-master.yaml", new ClassLoaderResourceAccessor(),
+                new JdbcConnection(source.getConnection()))) {
+            liquibase.getDatabase().setDefaultSchemaName(schema);
+            liquibase.getDatabase().setLiquibaseSchemaName(schema);
+            liquibase.update(8, new Contexts(), new LabelExpression());
+
+            UUID reliable = insertLegacyApplication(legacy, Status.REJECTED, ResolutionReason.REVIEW_EXPIRED);
+            UUID missing = insertLegacyApplication(legacy, Status.REJECTED, null);
+            UUID wrongStatus = insertLegacyApplication(legacy, Status.REJECTED, null);
+            UUID invalidTimestamp = insertLegacyApplication(legacy, Status.APPROVED, null);
+            UUID pending = insertLegacyApplication(legacy, Status.PENDING, null);
+            UUID oldWriter = insertLegacyApplication(legacy, Status.PENDING, null);
+            Instant occurredAt = REVIEW_DEADLINE.plusSeconds(180).plusNanos(123_456_000);
+            insertLegacyFinalization(legacy, reliable, occurredAt, Status.REJECTED, ResolutionReason.REVIEW_EXPIRED);
+            insertLegacyFinalization(legacy, wrongStatus, occurredAt, Status.APPROVED, null);
+            insertLegacyFinalization(legacy, invalidTimestamp, occurredAt, Status.APPROVED, null);
+            insertLegacyFinalization(legacy, pending, occurredAt, Status.APPROVED, null);
+            legacy.update("UPDATE application_outbox SET published_at = clock_timestamp() WHERE application_id = ?",
+                    reliable);
+            legacy.update("""
+                    UPDATE application_outbox SET payload = jsonb_set(payload, '{occurredAt}', '"2026-04-99T15:00:00Z"')
+                    WHERE application_id = ?
+                    """, invalidTimestamp);
+            legacy.update("""
+                    INSERT INTO application_outbox (event_id, application_id, event_type, schema_version, occurred_at,
+                        payload) VALUES (?, ?, 'APPLICATION_ACCEPTED', 1, ?, '{}')
+                    """, UUID.randomUUID(), missing, Timestamp.from(CREATED_AT));
+
+            liquibase.update();
+            assertThat(finalizedAt(legacy, reliable)).isEqualTo(Timestamp.from(occurredAt));
+            for (UUID id : List.of(missing, wrongStatus, invalidTimestamp, pending, oldWriter)) {
+                assertThat(finalizedAt(legacy, id)).isNull();
+            }
+            assertThat(legacy.queryForObject("SELECT review_deadline FROM applications WHERE id = ?", Timestamp.class,
+                    reliable)).isEqualTo(Timestamp.from(CREATED_AT.plus(Duration.ofDays(7))));
+            assertThat(legacy.queryForObject("SELECT length(description) FROM applications WHERE id = ?", Integer.class,
+                    reliable)).isEqualTo(1_001);
+
+            Instant afterUpgrade = occurredAt.plusSeconds(60);
+            new TransactionTemplate(new DataSourceTransactionManager(source)).executeWithoutResult(transaction -> {
+                legacy.update("UPDATE applications SET status = 'APPROVED' WHERE id = ?", oldWriter);
+                assertThat(finalizedAt(legacy, oldWriter)).isNull();
+                insertLegacyFinalization(legacy, oldWriter, afterUpgrade, Status.APPROVED, null);
+            });
+            assertThat(finalizedAt(legacy, oldWriter)).isEqualTo(Timestamp.from(afterUpgrade));
+
+            legacy.update("UPDATE applications SET finalized_at = ? WHERE id = ?", Timestamp.from(afterUpgrade),
+                    reliable);
+            long applied = legacy.queryForObject("SELECT count(*) FROM databasechangelog", Long.class);
+            liquibase.update();
+            legacy.execute("SELECT reconcile_application_finalized_at()");
+            legacy.execute("SELECT reconcile_application_finalized_at()");
+            assertThat(legacy.queryForObject("SELECT count(*) FROM databasechangelog", Long.class)).isEqualTo(applied);
+            assertThat(finalizedAt(legacy, oldWriter)).isEqualTo(Timestamp.from(afterUpgrade));
+            assertThat(finalizedAt(legacy, reliable)).isEqualTo(Timestamp.from(afterUpgrade));
+            for (UUID id : List.of(missing, wrongStatus, invalidTimestamp, pending)) {
+                assertThat(finalizedAt(legacy, id)).isNull();
+            }
+        } finally {
+            database.execute("DROP SCHEMA " + schema + " CASCADE");
+        }
+    }
+
+    private static UUID insertLegacyApplication(JdbcTemplate legacy, Status status, ResolutionReason reason) {
+        UUID id = UUID.randomUUID();
+        legacy.update("""
+                INSERT INTO applications (id, requester_id, title, description, amount, currency, category_id,
+                    cost_center_id, applied_rate, required_approvals, status, created_at, review_deadline,
+                    resolution_reason)
+                VALUES (?, ?, 'Legacy application', ?, 1, 'EUR', ?, ?, 1, 1, ?, ?, ?, ?)
+                """, id, REQUESTER_ID, "a".repeat(1_001), EQUIPMENT, OPERATIONS, status.name(),
+                Timestamp.from(CREATED_AT), Timestamp.from(CREATED_AT.plus(Duration.ofDays(7))),
+                reason == null ? null : reason.name());
+        return id;
+    }
+
+    private void insertLegacyFinalization(JdbcTemplate legacy, UUID id, Instant occurredAt, Status status,
+                                         ResolutionReason reason) {
+        var event = ApplicationFinalizedEvent.of(id, REQUESTER_ID, occurredAt, status, reason);
+        legacy.update("""
+                INSERT INTO application_outbox (event_id, application_id, event_type, schema_version, occurred_at,
+                    payload) VALUES (?, ?, ?, ?, ?, CAST(? AS jsonb))
+                """, event.eventId(), id, event.eventType(), event.schemaVersion(), Timestamp.from(occurredAt),
+                json.writeValueAsString(event));
+    }
+
+    private static Timestamp finalizedAt(JdbcTemplate database, UUID id) {
+        return database.queryForObject("SELECT finalized_at FROM applications WHERE id = ?", Timestamp.class, id);
+    }
+
     @Test
     void appliesOwnerScopeBeforePagingAndReturnsIdenticalHiddenAndMissingResponses() throws Exception {
         var owned = submitId("Technology monitors", TECHNOLOGY, OPERATIONS);
@@ -228,10 +380,12 @@ class ApplicationsApiIntegrationTest {
                         EQUIPMENT, OPERATIONS)).application().id().toString();
         var ownList = getJson(PATH + "?status=PENDING&size=1", REQUESTER);
         assertThat(itemIds(ownList)).containsExactly(owned);
+        assertThat(stringValues(getJson(PATH + "/ids?status=PENDING", REQUESTER))).containsExactly(owned);
         assertThat(ownList.get("totalElements").asLong()).isEqualTo(1);
         assertThat(ownList.get("totalPages").asLong()).isEqualTo(1);
         var all = getJson(PATH, APPROVER);
         assertThat(itemIds(all)).containsExactlyInAnyOrder(owned, hidden);
+        assertThat(stringValues(getJson(PATH + "/ids", APPROVER))).containsExactlyElementsOf(itemIds(all));
         assertThat(all.get("totalElements").asLong()).isEqualTo(2);
         assertThat(all.get("page").asInt()).isZero();
         assertThat(all.get("size").asInt()).isEqualTo(20);
@@ -254,31 +408,126 @@ class ApplicationsApiIntegrationTest {
     }
 
     @Test
-    void sortsByCreationDescendingThenIdAcrossPagesAndFiltersBeforeCounting() throws Exception {
-        String firstTie = submitId("First tie", EQUIPMENT, OPERATIONS);
-        String secondTie = submitId("Second tie", EQUIPMENT, OPERATIONS);
-        clock.now = CLOCK_INSTANT.plusSeconds(5);
-        String newer = submitId("Newest", EQUIPMENT, OPERATIONS);
-        var tied = List.of(firstTie, secondTie).stream().sorted(Comparator.naturalOrder()).toList();
+    void sortsFilteredResultsAcrossPageBoundariesAndSharesTheirOrderWithNavigation() throws Exception {
+        UUID requester = REQUESTER_ID;
+        var ties = jdbc.queryForList("""
+                INSERT INTO applications (id, requester_id, title, description, amount, currency, category_id,
+                                          cost_center_id, applied_rate, required_approvals, status,
+                                          created_at, review_deadline)
+                SELECT md5('tied-app-' || n)::UUID, ?, 'Tied application', 'Paging test', 1, 'EUR', ?, ?, 1, 1,
+                       'PENDING', ?, ?
+                FROM generate_series(1, 105) n
+                RETURNING id::text
+                """, String.class, requester, EQUIPMENT, OPERATIONS, Timestamp.from(CREATED_AT),
+                Timestamp.from(REVIEW_DEADLINE)).stream().sorted().toList();
+        clock.now = CREATED_AT.minusSeconds(30);
+        String older = submitId("Oldest submission but latest deadline", EQUIPMENT, OPERATIONS);
+        clock.now = CREATED_AT.plusSeconds(5);
+        String newer = submitId("Latest submission but earliest deadline", EQUIPMENT, OPERATIONS);
+        jdbc.update("UPDATE applications SET review_deadline = ? WHERE id = ?", Timestamp.from(REVIEW_DEADLINE.plusSeconds(60)),
+                UUID.fromString(older));
+        jdbc.update("UPDATE applications SET review_deadline = ? WHERE id = ?", Timestamp.from(REVIEW_DEADLINE.minusSeconds(60)),
+                UUID.fromString(newer));
 
-        var page0 = getJson(PATH + "?status=PENDING&size=2&page=0", APPROVER);
-        var page1 = getJson(PATH + "?status=PENDING&size=2&page=1", APPROVER);
-        assertThat(itemIds(page0)).containsExactly(newer, tied.getFirst());
-        assertThat(itemIds(page1)).containsExactly(tied.getLast());
-        assertThat(page0.get("totalElements").asLong()).isEqualTo(3);
-        assertThat(page1.get("totalPages").asLong()).isEqualTo(2);
-        assertThat(page1.get("page").asInt()).isEqualTo(1);
-        assertThat(page0.get("items").get(0).propertyNames()).containsExactlyInAnyOrder("id", "title", "amount",
-                "currency", "status", "requiredApprovals", "approvalCount", "createdAt", "reviewDeadline");
+        var withdrawn = submitId("Completed application", EQUIPMENT, OPERATIONS);
+        assertDecision(vote(UUID.fromString(withdrawn), SECOND_APPROVER, "{\"outcome\":\"REJECT\"}"), 201, "REJECT",
+                clock.now);
+        var otherApplicant = applications.submit(new Actor(UUID.randomUUID(), Role.REQUESTER),
+                new Submission("Other applicant", "Paging test", BigDecimal.ONE, Currency.EUR, EQUIPMENT, OPERATIONS))
+                .application().id();
+        assertDecision(vote(otherApplicant, APPROVER, "{\"outcome\":\"APPROVE\"}"), 201, "APPROVE", clock.now);
 
-        var empty = getJson(PATH + "?status=APPROVED&size=100", APPROVER);
+        var newerFirst = new ArrayList<>(ties);
+        newerFirst.addFirst(newer);
+        newerFirst.addLast(older);
+        var olderFirst = new ArrayList<>(ties);
+        olderFirst.addFirst(older);
+        olderFirst.addLast(newer);
+
+        assertListAndNavigation("status=PENDING", REQUESTER, newerFirst,
+                "id", "title", "amount", "currency", "status", "createdAt");
+        assertListAndNavigation("status=PENDING&sort=SUBMITTED_ASC", REQUESTER, olderFirst,
+                "id", "title", "amount", "currency", "status", "createdAt");
+
+        assertListAndNavigation("reviewState=WAITING", APPROVER, newerFirst,
+                "id", "title", "amount", "currency", "createdAt", "reviewDeadline");
+        assertListAndNavigation("reviewState=WAITING&sort=DEADLINE_DESC", APPROVER, olderFirst,
+                "id", "title", "amount", "currency", "createdAt", "reviewDeadline");
+
+        jdbc.update("""
+                INSERT INTO application_decisions (id, application_id, approver_id, outcome, recorded_at)
+                SELECT id, id, ?, 'APPROVE', ? FROM applications WHERE requester_id = ? AND status = 'PENDING'
+                """, APPROVER_ID, Timestamp.from(clock.now), requester);
+        newerFirst.add(1, otherApplicant.toString());
+        if (newer.compareTo(otherApplicant.toString()) > 0) {
+            Collections.swap(newerFirst, 0, 1);
+        }
+        olderFirst.add(otherApplicant.toString());
+        if (newer.compareTo(otherApplicant.toString()) > 0) {
+            Collections.swap(olderFirst, olderFirst.size() - 2, olderFirst.size() - 1);
+        }
+        assertListAndNavigation("reviewState=APPROVED", APPROVER, newerFirst,
+                "id", "title", "amount", "currency", "createdAt", "reviewDeadline");
+        assertListAndNavigation("reviewState=APPROVED&sort=SUBMITTED_ASC", APPROVER, olderFirst,
+                "id", "title", "amount", "currency", "createdAt", "reviewDeadline");
+        assertThat(stringValues(getJson(PATH + "/ids?reviewState=REJECTED", APPROVER))).isEmpty();
+        assertThat(stringValues(getJson(PATH + "/ids?reviewState=REJECTED", SECOND_APPROVER))).containsExactly(withdrawn);
+        assertThat(stringValues(getJson(PATH + "/ids", APPROVER))).isEmpty();
+
+        var empty = getJson(PATH + "?status=APPROVED&size=100", REQUESTER);
         assertThat(itemIds(empty)).isEmpty();
         assertThat(empty.get("totalElements").asLong()).isZero();
         assertThat(empty.get("totalPages").asLong()).isZero();
-        assertThat(itemIds(getJson(PATH + "?status=REJECTED", APPROVER))).isEmpty();
-        var distantPage = getJson(PATH + "?page=2147483647&size=100", APPROVER);
+        var distantPage = getJson(PATH + "?status=PENDING&page=2147483647&size=100", REQUESTER);
         assertThat(itemIds(distantPage)).isEmpty();
-        assertThat(distantPage.get("totalElements").asLong()).isEqualTo(3);
+        assertThat(distantPage.get("totalElements").asLong()).isEqualTo(ties.size() + 2);
+    }
+
+    private void assertListAndNavigation(String query, String authorization, List<String> expected, String... itemFields)
+            throws Exception {
+        var url = PATH + "?" + query + "&size=100&page=";
+        var page0 = getJson(url + "0", authorization);
+        var page1 = getJson(url + "1", authorization);
+        var actual = new ArrayList<>(itemIds(page0));
+        assertThat(actual).hasSize(100);
+        actual.addAll(itemIds(page1));
+        assertThat(actual).containsExactlyElementsOf(expected);
+        assertThat(stringValues(getJson(PATH + "/ids?" + query, authorization))).containsExactlyElementsOf(actual);
+        assertThat(page0.propertyNames()).containsExactlyInAnyOrder("items", "page", "size", "totalElements", "totalPages");
+        assertThat(page0.get("items").get(0).propertyNames()).containsExactlyInAnyOrder(itemFields);
+        assertThat(page0.get("items").get(0).get("amount").isString()).isTrue();
+        assertThat(page0.get("totalElements").asLong()).isEqualTo(expected.size());
+        assertThat(page1.get("totalElements").asLong()).isEqualTo(expected.size());
+        assertThat(page0.get("totalPages").asLong()).isEqualTo(2);
+        assertThat(page1.get("totalPages").asLong()).isEqualTo(2);
+        assertThat(page1.get("page").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void rejectsUnsupportedFiltersAndOrdersForListAndNavigation() throws Exception {
+        for (String endpoint : List.of(PATH, PATH + "/ids")) {
+            assertValidation(get(endpoint + "?status=PENDING", APPROVER), "status");
+            assertValidation(get(endpoint + "?reviewState=WAITING", REQUESTER), "reviewState");
+            assertValidation(get(endpoint + "?reviewState=OTHERS_APPROVED", APPROVER), "reviewState");
+            assertValidation(get(endpoint + "?sort=DEADLINE_ASC", REQUESTER), "sort");
+            assertValidation(get(endpoint + "?sort=SUBMITTED_ASC", APPROVER), "sort");
+            assertValidation(get(endpoint + "?reviewState=APPROVED&sort=DEADLINE_DESC", APPROVER), "sort");
+            assertValidation(get(endpoint + "?sort=UNKNOWN", APPROVER), "sort");
+            assertBasicChallenge(send(request(endpoint).GET()));
+        }
+    }
+
+    @Test
+    void deniesIneligibleApproverOnEveryReviewOperation() throws Exception {
+        UUID id = submitForVotes("1000.00");
+        var ineligible = new Actor(UUID.randomUUID(), Role.APPROVER);
+        var waiting = new Query(null, null, null);
+        assertThatThrownBy(() -> applications.list(ineligible, waiting, 0, 20)).isInstanceOf(AccessForbidden.class);
+        assertThatThrownBy(() -> applications.orderedIds(ineligible, waiting)).isInstanceOf(AccessForbidden.class);
+        assertThatThrownBy(() -> applications.findReview(ineligible, id)).isInstanceOf(AccessForbidden.class);
+        assertThatThrownBy(() -> applications.recordDecision(ineligible, id, new Vote(Outcome.APPROVE, null)))
+                .isInstanceOf(AccessForbidden.class);
+        assertThat(decisionCount(id)).isZero();
     }
 
     @ParameterizedTest
@@ -382,37 +631,33 @@ class ApplicationsApiIntegrationTest {
     }
 
     @Test
-    void settlesOnlyAfterDistinctApprovalsAndReplaysWithTheCurrentStatus() throws Exception {
+    void settlesOnlyAfterDistinctApprovalsAndReplaysTheSamePersonalDecision() throws Exception {
         UUID id = submitForVotes("1000.01");
         clock.now = CREATED_AT.plusSeconds(5);
-        var first = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 201, APPROVER_ID, "APPROVE",
-                "PENDING", clock.now);
+        var first = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 201, "APPROVE", clock.now);
         assertThat(first.get("comment").isNull()).isTrue();
-        assertThat(assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":null}"), 200, APPROVER_ID,
-                "APPROVE", "PENDING", clock.now)).isEqualTo(first);
+        assertThat(assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":null}"), 200, "APPROVE",
+                clock.now)).isEqualTo(first);
         assertCode(vote(id, APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":\"\"}"), 409, "DECISION_ALREADY_RECORDED");
         assertCode(vote(id, APPROVER, "{\"outcome\":\"REJECT\"}"), 409, "DECISION_ALREADY_RECORDED");
         assertThat(finalizationCount(id)).isZero();
-        assertThat(getJson(PATH + "?status=PENDING", REQUESTER).get("items").get(0).get("approvalCount").asLong())
-                .isEqualTo(1);
+        assertThat(decisionCount(id)).isEqualTo(1);
+        assertThat(storedStatus(id)).isEqualTo("PENDING");
 
         clock.now = CREATED_AT.plusSeconds(10);
         var second = assertDecision(vote(id, SECOND_APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":\"Confirmed\"}"),
-                201, SECOND_APPROVER_ID, "APPROVE", "APPROVED", clock.now);
+                201, "APPROVE", clock.now);
         assertThat(second.get("comment").asString()).isEqualTo("Confirmed");
-        var replay = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 200, APPROVER_ID, "APPROVE",
-                "APPROVED", CREATED_AT.plusSeconds(5));
-        assertThat(replay.get("id")).isEqualTo(first.get("id"));
+        var replay = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 200, "APPROVE",
+                CREATED_AT.plusSeconds(5));
+        assertThat(replay).isEqualTo(first);
         assertCode(vote(id, SECOND_APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":\"confirmed\"}"),
                 409, "DECISION_ALREADY_RECORDED");
 
         var details = getJson(PATH + "/" + id, REQUESTER);
-        assertThat(details.get("approvalCount").asLong()).isEqualTo(2);
-        assertThat(details.get("decisions").size()).isEqualTo(2);
-        assertThat(details.get("decisions").get(0).get("id")).isEqualTo(first.get("id"));
-        assertThat(details.get("decisions").get(1).get("id")).isEqualTo(second.get("id"));
-        assertThat(details.get("decisions").get(1).propertyNames())
-                .containsExactlyInAnyOrder("id", "approverId", "outcome", "comment", "recordedAt");
+        assertThat(details.get("status").asString()).isEqualTo("APPROVED");
+        assertThat(details.get("finalizedAt").asString()).isEqualTo(clock.now.toString());
+        assertThat(stringValues(details.get("comments"))).containsExactly("Confirmed");
         assertFinalization(id, "APPROVED", null, clock.now, 2);
 
         assertThatThrownBy(() -> jdbc.update("""
@@ -426,21 +671,84 @@ class ApplicationsApiIntegrationTest {
     }
 
     @Test
-    void rejectsImmediatelyAndSortsDecisionsWithEqualRecordingTimesById() throws Exception {
+    void showsPersonalApprovalAfterOverallRejectionAndSharesOnlyAnonymousCommentsWithTheApplicant() throws Exception {
         UUID id = submitForVotes("9000.01");
+        var waiting = getJson(PATH + "/" + id, APPROVER);
+        assertThat(waiting.propertyNames()).containsExactlyInAnyOrder("id", "title", "description", "amount", "currency",
+                "categoryId", "categoryName", "costCenterId", "costCenterName", "createdAt", "reviewDeadline", "canDecide");
+        assertThat(waiting.get("canDecide").asBoolean()).isTrue();
+        assertThat(waiting.get("amount").asString()).isEqualTo("9000.01");
+        assertThat(waiting.get("createdAt").asString()).isEqualTo(CREATED_AT.toString());
+        assertThat(waiting.get("reviewDeadline").asString()).isEqualTo(REVIEW_DEADLINE.toString());
+
         clock.now = CREATED_AT.plusSeconds(5);
-        var approval = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 201, APPROVER_ID, "APPROVE",
-                "PENDING", clock.now);
-        var rejection = assertDecision(vote(id, SECOND_APPROVER, "{\"outcome\":\"REJECT\"}"), 201, SECOND_APPROVER_ID,
-                "REJECT", "REJECTED", clock.now);
-        var details = getJson(PATH + "/" + id, APPROVER);
-        assertThat(details.get("approvalCount").asLong()).isEqualTo(1);
-        var expectedIds = List.of(approval.get("id").asString(), rejection.get("id").asString()).stream().sorted()
-                .toList();
-        var historyIds = new ArrayList<String>();
-        details.get("decisions").forEach(decision -> historyIds.add(decision.get("id").asString()));
-        assertThat(historyIds).containsExactlyElementsOf(expectedIds);
+        var approvalRequest = "{\"outcome\":\"APPROVE\",\"comment\":\"Approve comment\"}";
+        var approval = assertDecision(vote(id, APPROVER, approvalRequest), 201, "APPROVE", clock.now);
+        assertThat(storedStatus(id)).isEqualTo("PENDING");
+        assertThat(stringValues(getJson(PATH + "/ids", APPROVER))).isEmpty();
+        assertThat(stringValues(getJson(PATH + "/ids", SECOND_APPROVER))).containsExactly(id.toString());
+        assertThat(stringValues(getJson(PATH + "/" + id, REQUESTER).get("comments"))).isEmpty();
+        assertThat(getJson(PATH + "/" + id, SECOND_APPROVER)).isEqualTo(waiting);
+
+        var rejection = assertDecision(vote(id, SECOND_APPROVER,
+                "{\"outcome\":\"REJECT\",\"comment\":\"Reject comment\"}"), 201, "REJECT", clock.now);
+        var forApprover = getJson(PATH + "/" + id, APPROVER);
+        assertThat(forApprover.propertyNames()).containsExactlyInAnyOrder("id", "title", "description", "amount",
+                "currency", "categoryId", "categoryName", "costCenterId", "costCenterName", "createdAt",
+                "reviewDeadline", "canDecide", "decision");
+        assertThat(forApprover.get("canDecide").asBoolean()).isFalse();
+        assertThat(forApprover.get("decision")).isEqualTo(approval);
+        assertThat(getJson(PATH + "/" + id, SECOND_APPROVER).get("decision")).isEqualTo(rejection);
+        assertThat(stringValues(getJson(PATH + "/ids?reviewState=APPROVED", APPROVER))).containsExactly(id.toString());
+        assertThat(stringValues(getJson(PATH + "/ids?reviewState=REJECTED", APPROVER))).isEmpty();
+        assertThat(stringValues(getJson(PATH + "/ids?reviewState=REJECTED", SECOND_APPROVER))).containsExactly(id.toString());
+        assertThat(assertDecision(vote(id, APPROVER, approvalRequest), 200, "APPROVE", clock.now)).isEqualTo(approval);
+        var conflict = vote(id, APPROVER, "{\"outcome\":\"REJECT\"}");
+        assertCode(conflict, 409, "DECISION_ALREADY_RECORDED");
+        assertThat(json.readTree(conflict.body()).propertyNames()).containsExactlyInAnyOrder("code", "message");
+
+        var applicant = getJson(PATH + "/" + id, REQUESTER);
+        assertThat(applicant.propertyNames()).containsExactlyInAnyOrder("id", "title", "description", "amount",
+                "currency", "categoryId", "categoryName", "costCenterId", "costCenterName", "createdAt",
+                "reviewDeadline", "status", "finalizedAt", "comments");
+        assertThat(applicant.get("status").asString()).isEqualTo("REJECTED");
+        var expectedComments = jdbc.queryForList("""
+                SELECT comment FROM application_decisions WHERE application_id = ? ORDER BY id ASC
+                """, String.class, id);
+        assertThat(expectedComments).containsExactlyInAnyOrder("Approve comment", "Reject comment");
+        assertThat(stringValues(applicant.get("comments"))).containsExactlyElementsOf(expectedComments);
         assertFinalization(id, "REJECTED", null, clock.now, 2);
+    }
+
+    @Test
+    void keepsBlankCommentsPrivateAfterClosureAndReadsExactStringAmounts() throws Exception {
+        var response = submit(REQUESTER, body("Large amount", "\"9223372036854775807000.01\"", "EUR", EQUIPMENT, OPERATIONS));
+        assertThat(response.statusCode()).isEqualTo(201);
+        var created = json.readTree(response.body());
+        UUID id = UUID.fromString(created.get("id").asString());
+        assertThat(created.get("amount").asString()).isEqualTo("9223372036854775807000.01");
+        assertThat(getJson(PATH, REQUESTER).get("items").get(0).get("amount")).isEqualTo(created.get("amount"));
+        assertThat(getJson(PATH, APPROVER).get("items").get(0).get("amount")).isEqualTo(created.get("amount"));
+        assertThat(getJson(PATH + "/" + id, APPROVER).get("amount")).isEqualTo(created.get("amount"));
+        assertThat(getJson(PATH + "/" + id, REQUESTER).get("amount")).isEqualTo(created.get("amount"));
+
+        var rejection = assertDecision(vote(id, APPROVER, "{\"outcome\":\"REJECT\",\"comment\":\" \\t \"}"), 201, "REJECT", CREATED_AT);
+        assertThat(rejection.get("comment").asString()).isEqualTo(" \t ");
+        assertThat(stringValues(getJson(PATH + "/" + id, REQUESTER).get("comments"))).isEmpty();
+
+        var closedDetail = get(PATH + "/" + id, SECOND_APPROVER);
+        UUID missingId = UUID.randomUUID();
+        var missingDetail = get(PATH + "/" + missingId, SECOND_APPROVER);
+        assertCode(closedDetail, 404, "APPLICATION_UNAVAILABLE");
+        assertThat(missingDetail.statusCode()).isEqualTo(closedDetail.statusCode());
+        assertThat(missingDetail.body()).isEqualTo(closedDetail.body());
+        assertThat(json.readTree(closedDetail.body()).propertyNames()).containsExactlyInAnyOrder("code", "message");
+        var closedVote = vote(id, SECOND_APPROVER, "{\"outcome\":\"APPROVE\"}");
+        var missingVote = vote(missingId, SECOND_APPROVER, "{\"outcome\":\"APPROVE\"}");
+        assertThat(closedVote.statusCode()).isEqualTo(closedDetail.statusCode());
+        assertThat(missingVote.statusCode()).isEqualTo(closedVote.statusCode());
+        assertThat(closedVote.body()).isEqualTo(closedDetail.body()).isEqualTo(missingVote.body());
+        assertThat(stringValues(getJson(PATH + "/ids", SECOND_APPROVER))).isEmpty();
     }
 
     @Test
@@ -453,7 +761,7 @@ class ApplicationsApiIntegrationTest {
             return client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).orTimeout(10, TimeUnit.SECONDS)
                     .join();
         });
-        var original = assertDecision(response, 201, APPROVER_ID, "APPROVE", "PENDING", clock.now);
+        var original = assertDecision(response, 201, "APPROVE", clock.now);
         var replay = vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}");
         assertThat(replay.statusCode()).isEqualTo(200);
         assertThat(json.readTree(replay.body())).isEqualTo(original);
@@ -462,24 +770,28 @@ class ApplicationsApiIntegrationTest {
         assertThat(storedStatus(id)).isEqualTo("PENDING");
         assertThat(decisionCount(id)).isEqualTo(1);
 
-        clock.now = clock.now.plusSeconds(1);
+        clock.now = REVIEW_DEADLINE.plusSeconds(180);
         runExpiryScan();
-        assertCode(vote(id, SECOND_APPROVER, "{\"outcome\":\"APPROVE\"}"), 409, "APPLICATION_ALREADY_FINAL");
+        assertCode(vote(id, SECOND_APPROVER, "{\"outcome\":\"APPROVE\"}"), 404, "APPLICATION_UNAVAILABLE");
         var expired = getJson(PATH + "/" + id, REQUESTER);
         assertThat(expired.get("status").asString()).isEqualTo("REJECTED");
+        assertThat(expired.propertyNames()).containsExactlyInAnyOrder("id", "title", "description", "amount", "currency",
+                "categoryId", "categoryName", "costCenterId", "costCenterName", "status", "createdAt",
+                "reviewDeadline", "finalizedAt", "comments", "resolutionReason", "resolutionMessage");
+        assertThat(expired.get("reviewDeadline").asString()).isEqualTo(REVIEW_DEADLINE.toString());
         assertThat(expired.get("resolutionReason").asString()).isEqualTo("REVIEW_EXPIRED");
         assertThat(expired.get("resolutionMessage").asString())
                 .isEqualTo("The review was not completed in time. You can submit a new application.");
-        var finalReplay = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 200, APPROVER_ID, "APPROVE",
-                "REJECTED", REVIEW_DEADLINE.plusSeconds(1));
-        assertThat(finalReplay.get("id")).isEqualTo(original.get("id"));
+        var finalReplay = assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\"}"), 200, "APPROVE", REVIEW_DEADLINE.plusSeconds(1));
+        assertThat(finalReplay).isEqualTo(original);
+        assertThat(expired.get("finalizedAt").asString()).isEqualTo(clock.now.toString());
         assertFinalization(id, "REJECTED", "REVIEW_EXPIRED", clock.now, 1);
     }
 
     @Test
     void closesReviewsAtTheCutoffAndLeavesLaterReviewsPending(CapturedOutput output) throws Exception {
         UUID due = submitForVotes("1000.00");
-        clock.now = CREATED_AT.plusSeconds(1);
+        clock.now = CREATED_AT.plusSeconds(60);
         UUID later = submitForVotes("1000.00");
 
         clock.now = REVIEW_DEADLINE.minusNanos(1);
@@ -500,7 +812,7 @@ class ApplicationsApiIntegrationTest {
         assertThat(expired.get("resolutionReason").asString()).isEqualTo("REVIEW_EXPIRED");
         assertThat(expired.get("resolutionMessage").asString())
                 .isEqualTo("The review was not completed in time. You can submit a new application.");
-        assertCode(vote(due, APPROVER, "{\"outcome\":\"APPROVE\"}"), 409, "APPLICATION_ALREADY_FINAL");
+        assertCode(vote(due, APPROVER, "{\"outcome\":\"APPROVE\"}"), 404, "APPLICATION_UNAVAILABLE");
         assertThat(finalizationCount(due)).isEqualTo(1);
         assertExpiryLogs(output, due);
     }
@@ -515,9 +827,9 @@ class ApplicationsApiIntegrationTest {
             await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
                     assertFinalization(existing, "REJECTED", "REVIEW_EXPIRED", REVIEW_DEADLINE, 0));
 
-            clock.now = CREATED_AT.plusSeconds(1);
+            clock.now = CREATED_AT.plusSeconds(60);
             UUID later = submitForVotes("1000.00");
-            Instant laterDeadline = REVIEW_DEADLINE.plusSeconds(1);
+            Instant laterDeadline = REVIEW_DEADLINE.plusSeconds(60);
             workerClock.now = laterDeadline;
             await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
                     assertFinalization(later, "REJECTED", "REVIEW_EXPIRED", laterDeadline, 0));
@@ -542,8 +854,10 @@ class ApplicationsApiIntegrationTest {
                         Currency.EUR, EQUIPMENT, OPERATIONS));
                 assertThat(submitted.application().createdAt())
                         .isBetween(beforeSubmission, postgresWallTime(workerJdbc));
+                Instant sevenDaysFromSubmission = submitted.application().createdAt().plus(Duration.ofDays(7));
                 assertThat(submitted.application().reviewDeadline())
-                        .isEqualTo(submitted.application().createdAt().plus(Duration.ofDays(7)));
+                        .isBetween(sevenDaysFromSubmission, sevenDaysFromSubmission.plusSeconds(60))
+                        .isEqualTo(submitted.application().reviewDeadline().truncatedTo(ChronoUnit.MINUTES));
 
                 Instant beforeVote = postgresWallTime(workerJdbc);
                 assertThat(service.recordDecision(new Actor(APPROVER_ID, Role.APPROVER), submitted.application().id(),
@@ -664,8 +978,8 @@ class ApplicationsApiIntegrationTest {
         var scan = readCommitted().execute(transaction -> {
             assertThat(applications.recordDecision(new Actor(APPROVER_ID, Role.APPROVER), id,
                     new Vote(outcome, null)))
-                    .isInstanceOfSatisfying(RecordedDecision.class,
-                            vote -> assertThat(vote.applicationStatus()).isEqualTo(voteStatus));
+                    .isInstanceOf(RecordedDecision.class);
+            assertThat(storedStatus(id)).isEqualTo(voteStatus.name());
             var pending = CompletableFuture.runAsync(this::runExpiryScan);
             awaitApplicationLockWait();
             assertThat(pending.isDone()).isFalse();
@@ -686,9 +1000,9 @@ class ApplicationsApiIntegrationTest {
     @Test
     void rollsBackAnExpiryCommitFailureAndLogsOnlyCommittedExpiries(CapturedOutput output) throws Exception {
         UUID first = submitForVotes("1000.00");
-        clock.now = CREATED_AT.plusSeconds(1);
+        clock.now = CREATED_AT.plusSeconds(60);
         UUID failing = submitForVotes("1000.00");
-        clock.now = CREATED_AT.plusSeconds(2);
+        clock.now = CREATED_AT.plusSeconds(120);
         UUID last = submitForVotes("1000.00");
         jdbc.execute("""
                 CREATE FUNCTION test_fail_expiry_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -704,7 +1018,7 @@ class ApplicationsApiIntegrationTest {
                 EXECUTE FUNCTION test_fail_expiry_at_commit()
                 """.formatted(failing));
         try {
-            clock.now = REVIEW_DEADLINE.plusSeconds(2);
+            clock.now = REVIEW_DEADLINE.plusSeconds(122);
             runExpiryScan();
             assertFinalization(first, "REJECTED", "REVIEW_EXPIRED", clock.now, 0);
             assertThat(storedStatus(failing)).isEqualTo("PENDING");
@@ -739,14 +1053,12 @@ class ApplicationsApiIntegrationTest {
             awaitApplicationLockWait();
             assertThat(response.isDone()).isFalse();
             assertThat(applications.recordDecision(new Actor(APPROVER_ID, Role.APPROVER), id, new Vote(first, null)))
-                    .isInstanceOfSatisfying(RecordedDecision.class, recorded -> {
-                        assertThat(recorded.applicationStatus()).isEqualTo(finalStatus);
-                        assertThat(recorded.replay()).isFalse();
-                    });
+                    .isInstanceOfSatisfying(RecordedDecision.class, recorded -> assertThat(recorded.replay()).isFalse());
+            assertThat(storedStatus(id)).isEqualTo(finalStatus.name());
             return response;
         });
 
-        assertCode(pending.get(10, TimeUnit.SECONDS), 409, "APPLICATION_ALREADY_FINAL");
+        assertCode(pending.get(10, TimeUnit.SECONDS), 404, "APPLICATION_UNAVAILABLE");
         assertThat(jdbc.queryForObject("SELECT outcome FROM application_decisions WHERE application_id = ?",
                 String.class, id)).isEqualTo(first.name());
         assertFinalization(id, finalStatus.name(), null, clock.now, 1);
@@ -778,7 +1090,7 @@ class ApplicationsApiIntegrationTest {
             assertThat(finalizationCount(id)).isZero();
             assertExpiryLogs(output);
             allowExpiry.complete(null);
-            assertCode(response.get(10, TimeUnit.SECONDS), 409, "APPLICATION_ALREADY_FINAL");
+            assertCode(response.get(10, TimeUnit.SECONDS), 404, "APPLICATION_UNAVAILABLE");
         } finally {
             allowExpiry.complete(null);
             scan.get(10, TimeUnit.SECONDS);
@@ -804,13 +1116,15 @@ class ApplicationsApiIntegrationTest {
                     });
             assertThat(jdbc.queryForObject("SELECT status FROM applications WHERE id = ?", String.class, id))
                     .isEqualTo("PENDING");
+            assertThat(jdbc.queryForObject("SELECT finalized_at FROM applications WHERE id = ?", Timestamp.class, id))
+                    .isNull();
             assertThat(decisionCount(id)).isZero();
             assertThat(finalizationCount(id)).isZero();
         } finally {
             jdbc.execute("ALTER TABLE application_outbox DROP CONSTRAINT test_reject_finalization");
         }
         assertDecision(vote(id, APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":\"Private comment\"}"),
-                201, APPROVER_ID, "APPROVE", "APPROVED", CREATED_AT);
+                201, "APPROVE", CREATED_AT);
         assertFinalization(id, "APPROVED", null, CREATED_AT, 1);
     }
 
@@ -825,7 +1139,7 @@ class ApplicationsApiIntegrationTest {
         assertCode(vote(id, REQUESTER, "{"), 403, "FORBIDDEN");
         assertCode(send(request(path).header("Authorization", APPROVER).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(approve))), 403, "CSRF_INVALID");
-        assertCode(vote(UUID.randomUUID(), APPROVER, approve), 404, "APPLICATION_NOT_FOUND");
+        assertCode(vote(UUID.randomUUID(), APPROVER, approve), 404, "APPLICATION_UNAVAILABLE");
         assertValidation(client.send(voteRequest("invalid", APPROVER, approve), HttpResponse.BodyHandlers.ofString()),
                 "id");
         assertValidation(vote(id, APPROVER, "{\"outcome\":\"approve\"}"), "outcome");
@@ -860,22 +1174,23 @@ class ApplicationsApiIntegrationTest {
                 .header(token.header(), token.value()).POST(HttpRequest.BodyPublishers.ofString(body)).build();
     }
 
-    private JsonNode assertDecision(HttpResponse<String> response, int httpStatus, UUID approverId, String outcome,
-                                    String applicationStatus, Instant recordedAt) {
+    private JsonNode assertDecision(HttpResponse<String> response, int httpStatus, String outcome, Instant recordedAt) {
         assertThat(response.statusCode()).withFailMessage(response.body()).isEqualTo(httpStatus);
         var body = json.readTree(response.body());
-        assertThat(UUID.fromString(body.get("id").asString())).isNotNull();
-        assertThat(body.get("approverId").asString()).isEqualTo(approverId.toString());
+        assertThat(body.propertyNames()).containsExactlyInAnyOrder("outcome", "comment", "recordedAt");
         assertThat(body.get("outcome").asString()).isEqualTo(outcome);
-        assertThat(body.get("applicationStatus").asString()).isEqualTo(applicationStatus);
         assertThat(Instant.parse(body.get("recordedAt").asString())).isEqualTo(recordedAt);
         return body;
     }
 
     private void assertFinalization(UUID id, String status, String reason, Instant time, long decisionCount) {
-        var application = jdbc.queryForMap("SELECT status, resolution_reason FROM applications WHERE id = ?", id);
+        var application = jdbc.queryForMap("SELECT status, resolution_reason, finalized_at FROM applications WHERE id = ?",
+                id);
         assertThat(application.get("status")).isEqualTo(status);
         assertThat(application.get("resolution_reason")).isEqualTo(reason);
+        assertThat(((Timestamp) application.get("finalized_at")).toInstant()).isEqualTo(time);
+        assertThat(applications.find(new Actor(REQUESTER_ID, Role.REQUESTER), id).orElseThrow().finalizedAt())
+                .isEqualTo(time);
         assertThat(decisionCount(id)).isEqualTo(decisionCount);
         assertThat(finalizationCount(id)).isEqualTo(1);
         var event = jdbc.queryForMap("""
@@ -1030,6 +1345,11 @@ class ApplicationsApiIntegrationTest {
                 {"title":"%s","description":"Equipment for laboratory testing","amount":%s,"currency":"%s",
                  "categoryId":"%s","costCenterId":"%s"}
                 """.formatted(title, amount, currency, category, costCenter);
+    }
+
+    private static List<String> stringValues(JsonNode values) {
+        assertThat(values.isArray()).isTrue();
+        return values.valueStream().map(JsonNode::asString).toList();
     }
 
     private static List<String> itemIds(JsonNode page) {

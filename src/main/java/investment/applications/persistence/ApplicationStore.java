@@ -2,18 +2,17 @@ package investment.applications.persistence;
 
 import investment.applications.ApplicationAcceptedEvent;
 import investment.applications.ApplicationFinalizedEvent;
+import investment.applications.Applications.Actor;
 import investment.applications.Applications.Decision;
 import investment.applications.Applications.Outcome;
-import investment.applications.Applications.Status;
+import investment.applications.Applications.Query;
 import investment.applications.domain.InvestmentApplication;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
 import tools.jackson.databind.ObjectMapper;
@@ -51,20 +50,12 @@ public class ApplicationStore {
         return decisions.findByApplicationIdAndApproverId(id, approverId).map(DecisionRow::toDecision);
     }
 
-    public List<Decision> decisionHistory(UUID id) {
-        return decisions.findByApplicationIdOrderByRecordedAtAscIdAsc(id).stream().map(DecisionRow::toDecision).toList();
+    public List<String> decisionComments(UUID id) {
+        return decisions.findComments(id).stream().filter(comment -> !comment.isBlank()).toList();
     }
 
     public long countApprovals(UUID id) {
         return decisions.countByApplicationIdAndOutcome(id, Outcome.APPROVE);
-    }
-
-    public Map<UUID, Long> countApprovals(List<UUID> ids) {
-        if (ids.isEmpty()) {
-            return Map.of();
-        }
-        return decisions.countByApplicationsAndOutcome(ids, Outcome.APPROVE).stream().collect(Collectors.toMap(
-                DecisionRows.ApprovalCount::getApplicationId, DecisionRows.ApprovalCount::getApprovalCount));
     }
 
     public void insertDecision(UUID applicationId, Decision decision) {
@@ -73,7 +64,7 @@ public class ApplicationStore {
 
     public void finalizeReview(ApplicationFinalizedEvent event) {
         entityManager.getReference(ApplicationRow.class, event.applicationId())
-                .finalizeReview(event.status(), event.resolutionReason());
+                .finalizeReview(event.status(), event.resolutionReason(), event.occurredAt());
         entityManager.flush();
         insertEvent(event.eventId(), event.applicationId(), event.eventType(), event.schemaVersion(),
                 event.occurredAt(), event);
@@ -94,18 +85,36 @@ public class ApplicationStore {
                 .executeUpdate();
     }
 
-    public Optional<InvestmentApplication> find(UUID id, UUID requesterId) {
-        var row = requesterId == null ? rows.findById(id) : rows.findByIdAndRequesterId(id, requesterId);
-        return row.map(ApplicationRow::toDomain);
+    public Optional<InvestmentApplication> findOwned(UUID id, UUID requesterId) {
+        return rows.findByIdAndRequesterId(id, requesterId).map(ApplicationRow::toDomain);
     }
 
-    public long count(UUID requesterId, Status status) {
-        return rows.countVisible(requesterId, status == null ? null : status.name());
+    public Optional<InvestmentApplication> find(UUID id) {
+        return rows.findById(id).map(ApplicationRow::toDomain);
     }
 
-    public List<InvestmentApplication> list(UUID requesterId, Status status, int size, long offset) {
-        return rows.findVisible(requesterId, status == null ? null : status.name(), size, offset).stream()
-                .map(ApplicationRow::toDomain)
-                .toList();
+    public long count(Visibility visibility) {
+        return rows.countVisible(visibility.requesterId(), visibility.approverId(),
+                visibility.status(), visibility.reviewState());
+    }
+
+    public List<InvestmentApplication> list(Visibility visibility, int size, long offset) {
+        return rows.findVisible(visibility.requesterId(), visibility.approverId(), visibility.status(),
+                visibility.reviewState(), visibility.sort(), size, offset).stream().map(ApplicationRow::toDomain).toList();
+    }
+
+    public List<UUID> orderedIds(Visibility visibility) {
+        return rows.findVisibleIds(visibility.requesterId(), visibility.approverId(), visibility.status(),
+                visibility.reviewState(), visibility.sort());
+    }
+
+    public record Visibility(UUID requesterId, UUID approverId, String status, String reviewState, String sort) {
+        public static Visibility forActor(Actor actor, Query query) {
+            return switch (actor.role()) {
+                case REQUESTER -> new Visibility(actor.id(), null,
+                        query.status() == null ? null : query.status().name(), null, query.sort().name());
+                case APPROVER -> new Visibility(null, actor.id(), null, query.reviewState().name(), query.sort().name());
+            };
+        }
     }
 }

@@ -46,22 +46,24 @@ class ApiDocumentationIntegrationTest {
     }
 
     @Test
-    void specDescribesEightOperationsAndTheirSecurityAndResponses() throws Exception {
+    void specDescribesOperationsAndTheirSecurityAndResponses() throws Exception {
         var response = get("/v3/api-docs", true);
         assertThat(response.statusCode()).isEqualTo(200);
         var spec = json.readTree(response.body());
         var paths = spec.path("paths");
         assertThat(paths.propertyNames()).containsExactlyInAnyOrder(
-                "/api/v1/categories", "/api/v1/csrf", "/api/v1/applications", "/api/v1/applications/{id}",
-                "/api/v1/applications/{id}/decisions", "/api/v1/notifications", "/api/v1/notifications/{id}");
+                "/api/v1/categories", "/api/v1/csrf", "/api/v1/me", "/api/v1/applications", "/api/v1/applications/{id}",
+                "/api/v1/applications/ids", "/api/v1/applications/{id}/decisions", "/api/v1/notifications", "/api/v1/notifications/{id}");
         assertThat(spec.at("/components/securitySchemes/httpBasic/scheme").asString()).isEqualTo("basic");
         assertThat(spec.at("/components/securitySchemes/csrfToken/name").asString()).isEqualTo("X-XSRF-TOKEN");
         assertThat(spec.path("security").get(0).propertyNames()).containsExactly("httpBasic");
 
         assertOperation(paths, "/categories", "get", "200");
         assertOperation(paths, "/csrf", "get", "200");
+        assertOperation(paths, "/me", "get", "200");
         assertOperation(paths, "/applications", "get", "200", "400");
         assertOperation(paths, "/applications", "post", "201", "400", "403", "415");
+        assertOperation(paths, "/applications/ids", "get", "200", "400");
         assertOperation(paths, "/applications/{id}", "get", "200", "400", "404");
         assertOperation(paths, "/applications/{id}/decisions", "post", "200", "201", "400", "403", "404", "409", "415");
         assertOperation(paths, "/notifications", "get", "200", "400");
@@ -71,6 +73,13 @@ class ApiDocumentationIntegrationTest {
         assertThat(comment.path("$ref").isMissingNode()).isTrue();
         assertThat(comment.path("type").valueStream().map(JsonNode::asString).toList())
                 .containsExactlyInAnyOrder("string", "null");
+        assertThat(paths.path("/api/v1/notifications").path("get").at("/responses/200/content/application~1json/schema/$ref")
+                .asString()).isEqualTo("#/components/schemas/NotificationsPageResponse");
+        var notificationsPage = spec.at("/components/schemas/NotificationsPageResponse");
+        assertThat(notificationsPage.at("/properties/hasUnread/type").asString()).isEqualTo("boolean");
+        assertThat(notificationsPage.at("/properties/hasUnread/description").asString()).contains("across all pages");
+        assertThat(notificationsPage.path("required").valueStream().map(JsonNode::asString).toList())
+                .contains("hasUnread");
         var read = spec.at("/components/schemas/ReadNotificationRequest/properties/read");
         assertThat(read.path("type").asString()).isEqualTo("boolean");
         assertThat(read.at("/enum/0").isBoolean()).isTrue();
@@ -81,10 +90,60 @@ class ApiDocumentationIntegrationTest {
                 .isEqualTo("#/components/schemas/DecisionResponse");
         assertThat(decision.at("/responses/409/content/application~1json/schema/properties/code/enum/0").asString())
                 .isEqualTo("DECISION_ALREADY_RECORDED");
-        assertThat(decision.at("/responses/409/content/application~1json/schema/properties/code/enum/1").asString())
-                .isEqualTo("APPLICATION_ALREADY_FINAL");
+        assertThat(decision.at("/responses/409/content/application~1json/schema/properties/code/enum").size()).isEqualTo(1);
+        assertThat(decision.at("/responses/404/content/application~1json/schema/properties/code/enum/0").asString())
+                .isEqualTo("APPLICATION_UNAVAILABLE");
         assertThat(paths.path("/api/v1/notifications/{id}").path("patch").at("/responses/204/content").isMissingNode())
                 .isTrue();
+    }
+
+    @Test
+    void documentsPrivateRoleProjectionsAndLosslessAmountTransport() throws Exception {
+        var spec = json.readTree(get("/v3/api-docs", true).body());
+        var apps = spec.path("paths").path("/api/v1/applications");
+        var detail = spec.path("paths").path("/api/v1/applications/{id}").path("get");
+        var ids = spec.path("paths").path("/api/v1/applications/ids").path("get");
+        var schemas = spec.at("/components/schemas");
+        assertThat(refs(apps.at("/get/responses/200/content/application~1json/schema/anyOf")))
+                .containsExactlyInAnyOrder("ApplicantPageResponse", "ReviewerPageResponse");
+        assertThat(refs(detail.at("/responses/200/content/application~1json/schema/anyOf")))
+                .containsExactlyInAnyOrder("ApplicantDetailsResponse", "ReviewerDetailsResponse");
+        assertThat(ids.at("/responses/200/content/application~1json/schema/items/format").asString()).isEqualTo("uuid");
+
+        assertThat(schemas.at("/ApplicantDetailsResponse/properties").propertyNames()).containsExactlyInAnyOrder(
+                "id", "title", "amount", "description", "currency", "categoryId", "categoryName", "costCenterId",
+                "costCenterName", "createdAt", "reviewDeadline", "status", "finalizedAt", "comments",
+                "resolutionReason", "resolutionMessage");
+        assertThat(schemas.at("/ReviewerDetailsResponse/properties").propertyNames()).containsExactlyInAnyOrder(
+                "id", "title", "amount", "description", "currency", "categoryId", "categoryName", "costCenterId",
+                "costCenterName", "createdAt", "reviewDeadline", "canDecide", "decision");
+        assertThat(schemas.at("/ApplicantItem/properties").propertyNames())
+                .containsExactlyInAnyOrder("id", "title", "amount", "currency", "status", "createdAt");
+        assertThat(schemas.at("/ReviewerItem/properties").propertyNames())
+                .containsExactlyInAnyOrder("id", "title", "amount", "currency", "reviewDeadline", "createdAt");
+        assertThat(schemas.at("/DecisionResponse/properties").propertyNames())
+                .containsExactlyInAnyOrder("outcome", "comment", "recordedAt");
+        for (String schema : List.of("ApplicantDetailsResponse", "ReviewerDetailsResponse", "ApplicantItem", "ReviewerItem")) {
+            assertThat(schemas.at("/" + schema + "/properties/amount/type").asString()).isEqualTo("string");
+        }
+        var submissionAmount = schemas.at("/SubmissionRequest/properties/amount");
+        assertThat(submissionAmount.has("type")).isFalse();
+        assertThat(submissionAmount.path("anyOf").valueStream().map(shape -> shape.path("type").asString()).toList())
+                .containsExactlyInAnyOrder("string", "number");
+
+        var applicantExample = apps.at("/post/responses/201/content/application~1json/examples/Applicant/value");
+        var reviewerExample = detail.at("/responses/200/content/application~1json/examples/Reviewer/value");
+        assertThat(applicantExample.path("amount").asString()).isEqualTo("930.00");
+        assertThat(applicantExample.path("comments").isArray()).isTrue();
+        assertThat(reviewerExample.path("decision").propertyNames())
+                .containsExactlyInAnyOrder("outcome", "comment", "recordedAt");
+        assertThat(reviewerExample.propertyNames()).hasSameElementsAs(
+                schemas.at("/ReviewerDetailsResponse/properties").propertyNames());
+    }
+
+    private static List<String> refs(JsonNode options) {
+        return options.valueStream().map(option -> option.path("$ref").asString()
+                .replace("#/components/schemas/", "")).toList();
     }
 
     private static void assertOperation(JsonNode paths, String path, String method, String... routeCodes) {

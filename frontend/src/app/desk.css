@@ -1,0 +1,60 @@
+.desk {
+  --desk-page: #f6f9f3;
+  --desk-header: #e8f3e3;
+  --desk-header-ink: #324b36;
+  --desk-border: #e0e8df;
+  --desk-ink: #192336;
+  --desk-muted: #536075;
+  --desk-paper: #fff;
+  --desk-accent: #355c3f;
+  --desk-table-head: #f2f7ef;
+  --desk-hover: #f5f9f3;
+  --desk-selected: #e4f0e0;
+  min-height: 100dvh;
+  background: var(--desk-page);
+  color: var(--desk-ink);
+}
+
+.desk.review {
+  --desk-page: #f1f5fa;
+  --desk-header: #e2eaf5;
+  --desk-header-ink: #253953;
+  --desk-border: #bac9dc;
+  --desk-ink: #253953;
+  --desk-accent: #354e73;
+  --desk-table-head: #edf2f8;
+  --desk-hover: #f4f7fb;
+  --desk-selected: #dce8f6;
+}
+
+header {
+  background: var(--desk-header);
+  color: var(--desk-header-ink);
+}
+
+.desk-frame {
+  width: min(100%, 69rem);
+  margin: 0 auto;
+  padding-inline: clamp(0.75rem, 4vw, 2.3rem);
+}
+
+.desk-header {
+  display: flex;
+  min-height: 3.5rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  font-size: 15px;
+  font-weight: 680;
+}
+
+main {
+  padding-block: 1.5rem 2rem;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(25px, 4vw, 39px);
+  line-height: 1.12;
+  letter-spacing: -.045em;
+}

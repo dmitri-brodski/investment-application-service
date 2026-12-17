@@ -18,12 +18,14 @@ import java.util.UUID;
 public record InvestmentApplication(UUID id, UUID requesterId, String title, String description,
                                     BigDecimal amount, Currency currency, UUID categoryId, UUID costCenterId,
                                     BigDecimal appliedRate, BigInteger requiredApprovals, Status status,
-                                    Instant createdAt, Instant reviewDeadline, ResolutionReason resolutionReason) {
+                                    Instant createdAt, Instant reviewDeadline, Instant finalizedAt,
+                                    ResolutionReason resolutionReason) {
     public static final int REVIEW_PERIOD_DAYS = 7;
 
     private static final BigDecimal EUR_APPROVAL_THRESHOLD = new BigDecimal("1000");
     private static final BigDecimal USD_PER_EUR = new BigDecimal("1.0820");
     private static final int POSTGRES_NUMERIC_INTEGER_DIGITS = 131_072;
+    private static final int MAX_DESCRIPTION_LENGTH = 1_000;
 
     public static InvestmentApplication submit(UUID requesterId, Submission submission, Instant submittedAt) {
         validate(submission);
@@ -32,9 +34,14 @@ public record InvestmentApplication(UUID id, UUID requesterId, String title, Str
         BigInteger requiredApprovals = submission.amount().divide(approvalThreshold, 0, RoundingMode.CEILING)
                 .toBigIntegerExact();
         Instant createdAt = submittedAt.truncatedTo(ChronoUnit.MICROS);
+        Instant roundedSubmission = createdAt.truncatedTo(ChronoUnit.MINUTES);
+        if (!roundedSubmission.equals(createdAt)) {
+            roundedSubmission = roundedSubmission.plus(1, ChronoUnit.MINUTES);
+        }
+        Instant reviewDeadline = roundedSubmission.plus(REVIEW_PERIOD_DAYS, ChronoUnit.DAYS);
         return new InvestmentApplication(UUID.randomUUID(), requesterId, submission.title(), submission.description(),
                 submission.amount(), submission.currency(), submission.categoryId(), submission.costCenterId(), rate,
-                requiredApprovals, Status.PENDING, createdAt, createdAt.plus(REVIEW_PERIOD_DAYS, ChronoUnit.DAYS), null);
+                requiredApprovals, Status.PENDING, createdAt, reviewDeadline, null, null);
     }
 
     public boolean reviewExpiredAt(Instant now) {
@@ -52,6 +59,9 @@ public record InvestmentApplication(UUID id, UUID requesterId, String title, Str
         var errors = new LinkedHashMap<String, String>();
         validateText(errors, "title", submission.title());
         validateText(errors, "description", submission.description());
+        if (!errors.containsKey("description") && submission.description().length() > MAX_DESCRIPTION_LENGTH) {
+            errors.put("description", "Must be at most 1,000 UTF-16 code units");
+        }
         BigDecimal amount = submission.amount();
         if (amount == null || amount.signum() <= 0 || amount.scale() > 2) {
             errors.put("amount", "Must be positive with at most two fractional digits");

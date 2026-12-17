@@ -50,6 +50,7 @@ class ApplicationRow {
 
     private Instant createdAt;
     private Instant reviewDeadline;
+    private Instant finalizedAt;
 
     ApplicationRow(InvestmentApplication application) {
         id = application.id();
@@ -66,15 +67,18 @@ class ApplicationRow {
         resolutionReason = application.resolutionReason();
         createdAt = application.createdAt();
         reviewDeadline = application.reviewDeadline();
+        finalizedAt = application.finalizedAt();
     }
 
-    void finalizeReview(Status finalStatus, ResolutionReason reason) {
+    void finalizeReview(Status finalStatus, ResolutionReason reason, Instant finalizedAt) {
         status = finalStatus;
         resolutionReason = reason;
+        this.finalizedAt = finalizedAt;
     }
 
     InvestmentApplication toDomain() {
         return new InvestmentApplication(id, requesterId, title, description, amount, currency, categoryId,
-                costCenterId, appliedRate, requiredApprovals, status, createdAt, reviewDeadline, resolutionReason);
+                costCenterId, appliedRate, requiredApprovals, status, createdAt, reviewDeadline, finalizedAt,
+                resolutionReason);
     }
 }

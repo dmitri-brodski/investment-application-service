@@ -1,0 +1,18 @@
+@for (deskSession of deskSessions(); track deskSession.identity) {
+  <div class="desk" [class.review]="role() === 'APPROVER'">
+    <header>
+      <div class="desk-frame desk-header">
+        <span>{{ role() === 'APPROVER' ? 'Review Desk' : 'Investment Desk' }}</span>
+        <portal-desk-inbox [linkBlockReason]="inboxLinkBlockReason()"
+                           (applicationOpened)="openInboxApplication($event)" />
+      </div>
+    </header>
+    <main class="desk-frame">
+      @if (role() === 'REQUESTER') {
+        <portal-applicant-desk />
+      } @else {
+        <portal-reviewer-desk />
+      }
+    </main>
+  </div>
+}

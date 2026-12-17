@@ -3,31 +3,38 @@ package investment.applications.controller;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import investment.api.ApplicationExamples;
 import investment.applications.Applications;
+import investment.applications.Applications.AccessForbidden;
 import investment.applications.Applications.Actor;
 import investment.applications.Applications.Currency;
 import investment.applications.Applications.DecisionFailure;
-import investment.applications.Applications.DecisionForbidden;
 import investment.applications.Applications.InvalidInput;
 import investment.applications.Applications.Outcome;
+import investment.applications.Applications.Query;
 import investment.applications.Applications.RecordedDecision;
+import investment.applications.Applications.ReviewState;
 import investment.applications.Applications.Role;
+import investment.applications.Applications.Sort;
 import investment.applications.Applications.Status;
 import investment.applications.Applications.Submission;
-import investment.applications.Applications.SubmissionForbidden;
 import investment.applications.Applications.Vote;
-import investment.applications.controller.dto.ApplicationDetailsResponse;
+import investment.applications.controller.dto.ApplicantDetailsResponse;
 import investment.applications.controller.dto.ApplicationError;
-import investment.applications.controller.dto.ApplicationResponse;
-import investment.applications.controller.dto.ApplicationsPageResponse;
+import investment.applications.controller.dto.ApplicationsPageResponse.ApplicantPageResponse;
+import investment.applications.controller.dto.ApplicationsPageResponse.ReviewerPageResponse;
 import investment.applications.controller.dto.DecisionRequest;
 import investment.applications.controller.dto.DecisionResponse;
+import investment.applications.controller.dto.ReviewerDetailsResponse;
 import investment.applications.controller.dto.SubmissionRequest;
 import investment.security.DemoAccountPrincipal;
 import java.net.URI;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -56,30 +63,35 @@ class ApplicationController {
     private static final String INVALID_APPLICATION_ID = "Must be a valid application ID";
     private static final ApplicationError NOT_FOUND =
             new ApplicationError("APPLICATION_NOT_FOUND", "Application not found");
+    private static final ApplicationError UNAVAILABLE =
+            new ApplicationError("APPLICATION_UNAVAILABLE", "Application no longer available");
 
     private final Applications applications;
 
     @Operation(summary = "Submits an investment application",
-            description = "Requester only. An application begins pending with a seven-day review period.")
+            description = "Applicant only. An application begins pending with a seven-day review period.")
     @ApiResponse(responseCode = "201", description = "Application created.",
             headers = @Header(name = "Location", description = "Relative URI of the new application",
                     schema = @Schema(type = "string", format = "uri-reference")),
-            content = @Content(schema = @Schema(implementation = ApplicationResponse.class)))
+            content = @Content(schema = @Schema(implementation = ApplicantDetailsResponse.class),
+                    examples = @ExampleObject(name = "Applicant", value = ApplicationExamples.APPLICANT_DETAIL)))
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
-    ResponseEntity<ApplicationResponse> submit(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal,
+    ResponseEntity<ApplicantDetailsResponse> submit(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal,
                                                @RequestBody SubmissionRequest request) {
         var submission = new Submission(request.title(), request.description(), request.amount(),
                 parseCurrency(request.currency()), parseId(request.categoryId()), parseId(request.costCenterId()));
-        var response = ApplicationResponse.from(applications.submit(actor(principal), submission));
+        var response = ApplicantDetailsResponse.from(applications.submit(actor(principal), submission));
         return ResponseEntity.created(URI.create(PATH + "/" + response.id())).body(response);
     }
 
     @Operation(summary = "Records an approver vote",
-            description = "Approver only. An exact replay returns the stored decision and the current application status.")
+            description = "Reviewer only. An exact replay returns the same personal decision, even after closure.")
     @ApiResponse(responseCode = "201", description = "New decision recorded.",
-            content = @Content(schema = @Schema(implementation = DecisionResponse.class)))
+            content = @Content(schema = @Schema(implementation = DecisionResponse.class),
+                    examples = @ExampleObject(value = ApplicationExamples.PERSONAL_DECISION)))
     @ApiResponse(responseCode = "200", description = "Stored decision returned on exact replay.",
-            content = @Content(schema = @Schema(implementation = DecisionResponse.class)))
+            content = @Content(schema = @Schema(implementation = DecisionResponse.class),
+                    examples = @ExampleObject(value = ApplicationExamples.PERSONAL_DECISION)))
     @PostMapping(path = "/{id}/decisions", consumes = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<?> recordDecision(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal,
                                      @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable ApplicationId id, @RequestBody DecisionRequest request) {
@@ -96,34 +108,74 @@ class ApplicationController {
         return switch (result) {
             case RecordedDecision recorded ->
                     ResponseEntity.status(recorded.replay() ? HttpStatus.OK : HttpStatus.CREATED)
-                            .body(DecisionResponse.from(recorded));
+                            .body(DecisionResponse.from(recorded.decision()));
             case DecisionFailure failure -> switch (failure) {
-                case APPLICATION_NOT_FOUND -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(NOT_FOUND);
+                case APPLICATION_UNAVAILABLE -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(UNAVAILABLE);
                 case DECISION_ALREADY_RECORDED -> conflict(failure, "A different decision has already been recorded");
-                case APPLICATION_ALREADY_FINAL -> conflict(failure, "The application is already final");
             };
         };
     }
 
     @Operation(summary = "Lists visible applications",
-            description = "Requesters see their own applications. Approvers see all applications.")
+            description = "Applicants see their own applications and may filter by status. Reviewers use reviewState, "
+                    + "which defaults to WAITING. The waiting queue defaults to DEADLINE_ASC and also supports "
+                    + "DEADLINE_DESC. Applicant and reviewer history lists default to SUBMITTED_DESC and also support "
+                    + "SUBMITTED_ASC. Date ties use application ID ascending.")
+    @ApiResponse(responseCode = "200", description = "A page of application rows for the caller's role.",
+            content = @Content(schema = @Schema(anyOf = {ApplicantPageResponse.class, ReviewerPageResponse.class}),
+                    examples = {@ExampleObject(name = "Applicant", value = ApplicationExamples.APPLICANT_PAGE),
+                            @ExampleObject(name = "Reviewer", value = ApplicationExamples.REVIEWER_PAGE)}))
     @GetMapping
-    ApplicationsPageResponse list(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal,
-                                  @RequestParam(required = false) Status status,
-                                  @RequestParam(defaultValue = "0") int page,
-                                  @RequestParam(defaultValue = "20") int size) {
-        return ApplicationsPageResponse.from(applications.list(actor(principal), status, page, size));
+    Object list(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal,
+                @Parameter(description = "Applicant-only overall status filter") @RequestParam(required = false) Status status,
+                @Parameter(description = "Reviewer-only personal queue or history filter")
+                @RequestParam(required = false) ReviewState reviewState,
+                @RequestParam(required = false) Sort sort,
+                @RequestParam(defaultValue = "0") int page,
+                @RequestParam(defaultValue = "20") int size) {
+        Actor actor = actor(principal);
+        var result = applications.list(actor, new Query(status, reviewState, sort), page, size);
+        return switch (actor.role()) {
+            case REQUESTER -> ApplicantPageResponse.from(result);
+            case APPROVER -> ReviewerPageResponse.from(result);
+        };
     }
 
-    @Operation(summary = "Gets an application and its decision history",
-            description = "Requesters see their own applications. Approvers see any application.")
-    @ApiResponse(responseCode = "200", description = "Application and decision history.",
-            content = @Content(schema = @Schema(implementation = ApplicationDetailsResponse.class)))
+    @Operation(summary = "Lists ordered application IDs for navigation",
+            description = "Uses the same role, filters, default order, and tie-breaker as the application list. "
+                    + "Returns the IDs across all matching pages.")
+    @ApiResponse(responseCode = "200", description = "Ordered IDs visible to the caller.",
+            content = @Content(array = @ArraySchema(schema = @Schema(type = "string", format = "uuid")),
+                    examples = @ExampleObject(value = ApplicationExamples.ORDERED_IDS)))
+    @GetMapping("/ids")
+    List<UUID> orderedIds(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal,
+                          @Parameter(description = "Applicant-only overall status filter")
+                          @RequestParam(required = false) Status status,
+                          @Parameter(description = "Reviewer-only personal queue or history filter")
+                          @RequestParam(required = false) ReviewState reviewState,
+                          @RequestParam(required = false) Sort sort) {
+        return applications.orderedIds(actor(principal), new Query(status, reviewState, sort));
+    }
+
+    @Operation(summary = "Gets the caller's view of an application",
+            description = "Applicants see their own applications and receive anonymous nonblank comments after closure. "
+                    + "Reviewers see an application while eligible to decide or if they have recorded a decision.")
+    @ApiResponse(responseCode = "200", description = "Application details for the caller's role.",
+            content = @Content(schema = @Schema(anyOf = {ApplicantDetailsResponse.class, ReviewerDetailsResponse.class}),
+                    examples = {@ExampleObject(name = "Applicant", value = ApplicationExamples.APPLICANT_DETAIL),
+                            @ExampleObject(name = "Reviewer", value = ApplicationExamples.REVIEWER_DETAIL)}))
     @GetMapping("/{id}")
-    ResponseEntity<?> find(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal, @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable ApplicationId id) {
-        return applications.find(actor(principal), id.value())
-                .<ResponseEntity<?>>map(details -> ResponseEntity.ok(ApplicationDetailsResponse.from(details)))
-                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(NOT_FOUND));
+    ResponseEntity<?> find(@Parameter(hidden = true) @AuthenticationPrincipal DemoAccountPrincipal principal,
+                           @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable ApplicationId id) {
+        Actor actor = actor(principal);
+        return switch (actor.role()) {
+            case REQUESTER -> applications.find(actor, id.value())
+                    .<ResponseEntity<?>>map(details -> ResponseEntity.ok(ApplicantDetailsResponse.from(details)))
+                    .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(NOT_FOUND));
+            case APPROVER -> applications.findReview(actor, id.value())
+                    .<ResponseEntity<?>>map(details -> ResponseEntity.ok(ReviewerDetailsResponse.from(details)))
+                    .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(UNAVAILABLE));
+        };
     }
 
     @ExceptionHandler(InvalidInput.class)
@@ -151,7 +203,7 @@ class ApplicationController {
         return new ApplicationError.Validation(Map.of("body", "Must be a valid JSON request"));
     }
 
-    @ExceptionHandler({SubmissionForbidden.class, DecisionForbidden.class})
+    @ExceptionHandler(AccessForbidden.class)
     @ResponseStatus(HttpStatus.FORBIDDEN)
     Map<String, String> forbidden() {
         return Map.of("code", "FORBIDDEN");
