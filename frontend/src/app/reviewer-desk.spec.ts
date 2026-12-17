@@ -77,9 +77,7 @@ describe('Reviewer desk', () => {
   function beginVote(id: string, label = 'Approve') {
     button(label).click();
     button(label).click();
-    http.expectOne('/api/v1/csrf').flush({ token: 'csrf-token', headerName: 'X-CSRF-TOKEN' });
     const post = http.expectOne({ method: 'POST', url: path + '/' + id + '/decisions' });
-    expect(post.request.headers.get('X-CSRF-TOKEN')).toBe('csrf-token');
     render();
     expect(button(label).disabled).toBe(true);
     return post;

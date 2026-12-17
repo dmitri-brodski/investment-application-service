@@ -52,14 +52,13 @@ class ApiDocumentationIntegrationTest {
         var spec = json.readTree(response.body());
         var paths = spec.path("paths");
         assertThat(paths.propertyNames()).containsExactlyInAnyOrder(
-                "/api/v1/categories", "/api/v1/csrf", "/api/v1/me", "/api/v1/applications", "/api/v1/applications/{id}",
+                "/api/v1/categories", "/api/v1/me", "/api/v1/applications", "/api/v1/applications/{id}",
                 "/api/v1/applications/ids", "/api/v1/applications/{id}/decisions", "/api/v1/notifications", "/api/v1/notifications/{id}");
         assertThat(spec.at("/components/securitySchemes/httpBasic/scheme").asString()).isEqualTo("basic");
-        assertThat(spec.at("/components/securitySchemes/csrfToken/name").asString()).isEqualTo("X-XSRF-TOKEN");
+        assertThat(spec.at("/components/securitySchemes").propertyNames()).containsExactly("httpBasic");
         assertThat(spec.path("security").get(0).propertyNames()).containsExactly("httpBasic");
 
         assertOperation(paths, "/categories", "get", "200");
-        assertOperation(paths, "/csrf", "get", "200");
         assertOperation(paths, "/me", "get", "200");
         assertOperation(paths, "/applications", "get", "200", "400");
         assertOperation(paths, "/applications", "post", "201", "400", "403", "415");
@@ -67,7 +66,7 @@ class ApiDocumentationIntegrationTest {
         assertOperation(paths, "/applications/{id}", "get", "200", "400", "404");
         assertOperation(paths, "/applications/{id}/decisions", "post", "200", "201", "400", "403", "404", "409", "415");
         assertOperation(paths, "/notifications", "get", "200", "400");
-        assertOperation(paths, "/notifications/{id}", "patch", "204", "400", "403", "404", "415");
+        assertOperation(paths, "/notifications/{id}", "patch", "204", "400", "404", "415");
 
         var comment = spec.at("/components/schemas/DecisionRequest/properties/comment");
         assertThat(comment.path("$ref").isMissingNode()).isTrue();
@@ -153,10 +152,7 @@ class ApiDocumentationIntegrationTest {
         assertThat(operation.path("responses").propertyNames()).containsExactlyInAnyOrderElementsOf(expectedCodes);
         assertThat(operation.at("/responses/401/headers/WWW-Authenticate").isMissingNode()).isFalse();
         assertThat(operation.at("/responses/405/headers/Allow").isMissingNode()).isFalse();
-        if (method.equals("post") || method.equals("patch")) {
-            assertThat(operation.path("security").size()).isEqualTo(1);
-            assertThat(operation.path("security").get(0).propertyNames()).containsExactlyInAnyOrder("httpBasic", "csrfToken");
-        }
+        assertThat(operation.has("security")).isFalse();
     }
 
     private HttpResponse<String> get(String endpoint, boolean authenticated) throws Exception {

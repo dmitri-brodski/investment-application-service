@@ -75,12 +75,7 @@ describe('Private inbox on the role desks', () => {
     const request = http.expectOne(`${inbox}/${id}`);
     expect(request.request.method).toBe('PATCH');
     expect(request.request.body).toEqual({ read: true });
-    expect(request.request.headers.get('X-CSRF-TOKEN')).toBe('token');
     return request;
-  }
-
-  function csrf(): void {
-    http.expectOne('/api/v1/csrf').flush({ token: 'token', headerName: 'X-CSRF-TOKEN' });
   }
 
   async function signIn(role: PortalRole, username = role.toLowerCase(), items: unknown[] = []): Promise<void> {
@@ -174,7 +169,6 @@ describe('Private inbox on the role desks', () => {
     inboxRequest().flush(page([outcome], { hasUnread: true }));
     harness.detectChanges();
     button('Mark as read').click();
-    csrf();
     markRequest(outcome.id).flush(null, failure);
     harness.detectChanges();
     expect(dialog().textContent).toContain('Could not confirm read status');
@@ -203,7 +197,6 @@ describe('Private inbox on the role desks', () => {
       ...card, id: submission.applicationId, status: 'APPROVED', comments: ['Approved comment'],
     });
     http.expectOne(`${applications}/ids?sort=SUBMITTED_DESC`).flush([submission.applicationId, 'older']);
-    csrf();
     markRequest(submission.id).flush(null, failure);
     harness.detectChanges();
     expect(root().querySelector('h1')?.textContent).toBe(card.title);
@@ -224,7 +217,6 @@ describe('Private inbox on the role desks', () => {
     expect(dialog().textContent).toContain('Review requested');
     button('Open application').click();
     http.expectOne(`${applications}/${review.applicationId}`).flush(null, notFound);
-    csrf();
     markRequest(review.id).flush(null);
     inboxRequest().flush(page([{ ...review, readAt: occurredAt }]));
     harness.detectChanges();
@@ -251,7 +243,6 @@ describe('Private inbox on the role desks', () => {
       ...card, id: outcome.applicationId, status: 'APPROVED', comments: [],
     });
     http.expectOne(`${applications}/ids?sort=SUBMITTED_DESC`).flush([outcome.applicationId]);
-    csrf();
     markRequest(outcome.id).flush(null);
     inboxRequest().flush(page([{ ...outcome, readAt: occurredAt }]));
     harness.detectChanges();
@@ -285,7 +276,6 @@ describe('Private inbox on the role desks', () => {
     }
     button('Submit application', root()).click();
     http.expectOne(({ url }) => url === `${applications}/ids`).flush([]);
-    csrf();
     const submissionWrite = http.expectOne({ method: 'POST', url: applications });
     openInbox();
     inboxRequest().flush(page([outcome], { hasUnread: true }));
@@ -312,7 +302,6 @@ describe('Private inbox on the role desks', () => {
     http.expectOne(`${applications}/active`).flush({ ...card, id: 'active', canDecide: true });
     harness.detectChanges();
     button('Approve', root()).click();
-    csrf();
     const vote = http.expectOne(`${applications}/active/decisions`);
     openInbox();
     inboxRequest().flush(page([review], { hasUnread: true }));
@@ -334,7 +323,6 @@ describe('Private inbox on the role desks', () => {
     inboxRequest().flush(page([outcome], { hasUnread: true }));
     harness.detectChanges();
     button('Mark as read').click();
-    csrf();
     const oldMark = markRequest(outcome.id);
     session.signIn('second-applicant', 'password').subscribe();
     expect(oldMark.cancelled).toBe(true);

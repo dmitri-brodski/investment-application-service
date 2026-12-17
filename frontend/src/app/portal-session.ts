@@ -2,24 +2,14 @@ import { DOCUMENT } from '@angular/common';
 import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
-import {
-  EMPTY, Observable, ReplaySubject, catchError, defer, finalize, map, of, shareReplay,
-  switchMap, takeUntil, tap, throwError,
-} from 'rxjs';
+import { EMPTY, Observable, ReplaySubject, catchError, defer, finalize, map, takeUntil, tap, throwError } from 'rxjs';
 
 export type PortalRole = 'REQUESTER' | 'APPROVER';
 export const deskPaths = { REQUESTER: '/investment-desk', APPROVER: '/review-desk' } as const;
 
-interface CsrfToken {
-  token: string;
-  headerName: string;
-}
-
 interface Login {
   authorization: string;
   ended: ReplaySubject<void>;
-  csrf?: CsrfToken;
-  csrfRequest?: Observable<CsrfToken>;
 }
 
 type WriteMethod = 'POST' | 'PATCH' | 'PUT' | 'DELETE';
@@ -76,24 +66,7 @@ export class PortalSession {
   }
 
   write<T>(method: WriteMethod, path: string, body?: unknown): Observable<T> {
-    return this.apiRequest((login) => {
-      const url = this.apiPath(path);
-      return this.csrfFor(login).pipe(
-        switchMap((csrf) => this.send<T>(login, method, url, { body, csrf }).pipe(
-          catchError((error: unknown) => {
-            if (!(error instanceof HttpErrorResponse) || error.status !== 403 ||
-                error.error?.code !== 'CSRF_INVALID') {
-              return throwError(() => error);
-            }
-            if (login.csrf === csrf) {
-              login.csrf = undefined;
-            }
-            // Prepare the next attempt and surface the rejection without replaying the write.
-            return this.csrfFor(login).pipe(switchMap(() => throwError(() => error)));
-          }),
-        )),
-      );
-    });
+    return this.apiRequest((login) => this.send<T>(login, method, this.apiPath(path), { body }));
   }
 
   private apiRequest<T>(request: (login: Login) => Observable<T>): Observable<T> {
@@ -117,31 +90,15 @@ export class PortalSession {
     });
   }
 
-  private csrfFor(login: Login): Observable<CsrfToken> {
-    if (login.csrf) {
-      return of(login.csrf);
-    }
-    login.csrfRequest ??= this.send<CsrfToken>(login, 'GET', '/api/v1/csrf').pipe(
-      tap((csrf) => { login.csrf = csrf; }),
-      finalize(() => { login.csrfRequest = undefined; }),
-      shareReplay({ bufferSize: 1, refCount: true }),
-    );
-    return login.csrfRequest;
-  }
-
   private send<T>(login: Login, method: 'GET' | WriteMethod, url: string,
-                  options: { params?: HttpParams; body?: unknown; csrf?: CsrfToken } = {}): Observable<T> {
-    const headers: Record<string, string> = {
-      Authorization: login.authorization,
-      'X-Investment-Portal': '1',
-    };
-    if (options.csrf) {
-      headers[options.csrf.headerName] = options.csrf.token;
-    }
+                  options: { params?: HttpParams; body?: unknown } = {}): Observable<T> {
     return this.http.request<T>(method, url, {
       body: options.body,
       params: options.params,
-      headers,
+      headers: {
+        Authorization: login.authorization,
+        'X-Investment-Portal': '1',
+      },
       credentials: 'same-origin',
       mode: 'same-origin',
       redirect: 'error',
@@ -164,7 +121,6 @@ export class PortalSession {
     this.currentRole.set(null);
     if (login) {
       login.authorization = '';
-      login.csrf = undefined;
       login.ended.next();
       login.ended.complete();
     }
