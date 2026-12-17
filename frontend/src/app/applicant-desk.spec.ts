@@ -183,7 +183,6 @@ describe('Applicant desk', () => {
     render();
     expect(button('Submit application').disabled).toBe(true);
     ids().flush(['old']);
-    http.expectOne('/api/v1/csrf').flush({ token: 'token', headerName: 'X-CSRF-TOKEN' });
     const post = http.expectOne({ method: 'POST', url: path });
     expect(post.request.body).toEqual({
       title: 'New project', description, amount: draft.amount, currency: 'USD',
@@ -218,7 +217,6 @@ describe('Applicant desk', () => {
     choose('#create-costCenterId', 'platform');
     button('Submit application').click();
     ids().flush([]);
-    http.expectOne('/api/v1/csrf').flush({ token: 'token', headerName: 'X-CSRF-TOKEN' });
     http.expectOne({ method: 'POST', url: path }).error(new ProgressEvent('network-error'));
     render();
 

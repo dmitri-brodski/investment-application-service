@@ -3,6 +3,7 @@ package investment.api;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.Operation;
+import io.swagger.v3.oas.models.PathItem.HttpMethod;
 import io.swagger.v3.oas.models.headers.Header;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.media.BooleanSchema;
@@ -26,21 +27,15 @@ import org.springframework.context.annotation.Configuration;
 @Configuration(proxyBeanMethods = false)
 class ApiDocumentation {
     private static final String BASIC = "httpBasic";
-    private static final String CSRF = "csrfToken";
 
     @Bean
     OpenAPI investmentApi() {
         return new OpenAPI()
                 .info(new Info().title("Investment Application Service").version("v1")
-                        .description("A local demo. Authenticate as a requester or approver. For writes, fetch "
-                                + "GET /api/v1/csrf and send its masked token with the matching XSRF-TOKEN cookie."))
+                        .description("A local demo. Authenticate as a requester or approver."))
                 .servers(List.of(new Server().url("/")))
                 .components(new Components()
-                        .addSecuritySchemes(BASIC, new SecurityScheme().type(SecurityScheme.Type.HTTP).scheme("basic"))
-                        .addSecuritySchemes(CSRF, new SecurityScheme().type(SecurityScheme.Type.APIKEY)
-                                .in(SecurityScheme.In.HEADER).name("X-XSRF-TOKEN")
-                                .description("Use the masked token from the authenticated GET /api/v1/csrf response. "
-                                        + "The browser or HTTP client must also send the matching XSRF-TOKEN cookie.")))
+                        .addSecuritySchemes(BASIC, new SecurityScheme().type(SecurityScheme.Type.HTTP).scheme("basic")))
                 .addSecurityItem(new SecurityRequirement().addList(BASIC));
     }
 
@@ -74,10 +69,6 @@ class ApiDocumentation {
     @Bean
     OpenApiCustomizer documentProtocolAndErrors() {
         return api -> api.getPaths().forEach((path, operations) -> operations.readOperationsMap().forEach((method, op) -> {
-            boolean write = switch (method) {
-                case POST, PATCH -> true;
-                default -> false;
-            };
             op.getResponses()
                     .addApiResponse("401", new ApiResponse().description("Missing or invalid HTTP Basic credentials.")
                             .addHeaderObject("WWW-Authenticate", new Header().schema(new StringSchema())
@@ -87,17 +78,15 @@ class ApiDocumentation {
                                     .description("Supported HTTP methods.")))
                     .addApiResponse("406", new ApiResponse().description("No acceptable response media type."))
                     .addApiResponse("500", new ApiResponse().description("Unexpected server failure."));
-            if (write) {
-                op.addSecurityItem(new SecurityRequirement().addList(BASIC).addList(CSRF));
-                var forbidden = path.startsWith("/api/v1/applications")
-                        ? jsonError("The write is forbidden or its CSRF token is invalid.",
-                                errorCode("FORBIDDEN", "CSRF_INVALID"))
-                        : jsonError("The CSRF token is missing or invalid.", errorCode("CSRF_INVALID"));
-                op.getResponses()
-                        .addApiResponse("403", forbidden)
-                        .addApiResponse("415", new ApiResponse().description("The request body must be application/json."));
+            if (method == HttpMethod.POST || method == HttpMethod.PATCH) {
+                op.getResponses().addApiResponse("415",
+                        new ApiResponse().description("The request body must be application/json."));
             }
-            if (!Set.of("/api/v1/categories", "/api/v1/csrf", "/api/v1/me").contains(path)) {
+            if (method == HttpMethod.POST && path.startsWith("/api/v1/applications")) {
+                op.getResponses().addApiResponse("403",
+                        jsonError("The caller's role cannot perform this write.", errorCode("FORBIDDEN")));
+            }
+            if (!Set.of("/api/v1/categories", "/api/v1/me").contains(path)) {
                 addValidationError(op);
             }
             if (path.equals("/api/v1/notifications/{id}")) {

@@ -50,13 +50,13 @@ describe('PortalSession', () => {
     const lateRead = session.get('/api/v1/applications');
     const result = vi.fn();
     session.get('/api/v1/applications').subscribe(result);
-    const oldRequest = http.expectOne('/api/v1/applications');
+    const oldRead = http.expectOne({ method: 'GET', url: '/api/v1/applications' });
     session.write('POST', '/api/v1/applications', {}).subscribe(result);
-    const oldCsrf = http.expectOne('/api/v1/csrf');
+    const oldWrite = http.expectOne({ method: 'POST', url: '/api/v1/applications' });
 
     session.signOut();
-    expect(oldRequest.cancelled).toBe(true);
-    expect(oldCsrf.cancelled).toBe(true);
+    expect(oldRead.cancelled).toBe(true);
+    expect(oldWrite.cancelled).toBe(true);
     expect(session.role()).toBeNull();
     expect(navigate).toHaveBeenCalledWith('/sign-in', { replaceUrl: true });
     await login('APPROVER', 'approver');
@@ -65,31 +65,22 @@ describe('PortalSession', () => {
     expect(result).not.toHaveBeenCalled();
 
     const write = firstValueFrom(session.write('POST', '/api/v1/applications/id/decisions'));
-    http.expectOne('/api/v1/csrf').flush({ token: 'new-token', headerName: 'X-XSRF-TOKEN' });
-    const request = http.expectOne('/api/v1/applications/id/decisions');
+    const request = http.expectOne({ method: 'POST', url: '/api/v1/applications/id/decisions' });
     expect(request.request.headers.get('Authorization')).toBe(`Basic ${btoa('approver:password')}`);
-    expect(request.request.headers.get('X-XSRF-TOKEN')).toBe('new-token');
     request.flush({});
     await write;
   });
 
-  it('uses the masked token and renews on CSRF_INVALID without replaying the write', async () => {
+  it('sends an authenticated write directly and surfaces a forbidden response', async () => {
     await login('APPROVER', 'approver');
-    const path = '/api/v1/notifications/1/read';
-    const result = firstValueFrom(session.write('PATCH', path));
-    http.expectOne('/api/v1/csrf').flush({ token: 'old', headerName: 'X-Masked' });
-    const firstWrite = http.expectOne({ method: 'PATCH', url: path });
-    expect(firstWrite.request.headers.get('X-Masked')).toBe('old');
-    firstWrite.flush({ code: 'CSRF_INVALID' }, { status: 403, statusText: 'Forbidden' });
-    http.expectOne('/api/v1/csrf').flush({ token: 'fresh', headerName: 'X-Masked' });
-    await expect(result).rejects.toMatchObject({ status: 403, error: { code: 'CSRF_INVALID' } });
-    http.expectNone(path);
-
-    const retry = firstValueFrom(session.write('PATCH', path));
-    const retryRequest = http.expectOne({ method: 'PATCH', url: path });
-    expect(retryRequest.request.headers.get('X-Masked')).toBe('fresh');
-    retryRequest.flush({});
-    await retry;
+    const path = '/api/v1/notifications/1';
+    const result = firstValueFrom(session.write('PATCH', path, { read: true }));
+    const write = http.expectOne({ method: 'PATCH', url: path });
+    expect(write.request.headers.keys()).toEqual(['Authorization', 'X-Investment-Portal']);
+    expect(write.request.body).toEqual({ read: true });
+    write.flush({ code: 'FORBIDDEN' }, { status: 403, statusText: 'Forbidden' });
+    await expect(result).rejects.toMatchObject({ status: 403, error: { code: 'FORBIDDEN' } });
+    expect(session.role()).toBe('APPROVER');
   });
 
   it('clears the active role and cancels other reads when an API request returns 401', async () => {

@@ -255,7 +255,7 @@ class NotificationsApiIntegrationTest {
     }
 
     @Test
-    void validatesAuthorizationCsrfPaginationJsonAndIdentifiers() throws Exception {
+    void validatesAuthorizationPaginationJsonAndIdentifiers() throws Exception {
         String idPath = PATH + "/" + UUID.randomUUID();
         var unauthenticated = send(request(PATH, null).GET().build());
         var unauthenticatedWrite = send(request(idPath, null).method("PATCH",
@@ -264,10 +264,6 @@ class NotificationsApiIntegrationTest {
             assertThat(response.statusCode()).isEqualTo(401);
             assertThat(response.headers().firstValue("WWW-Authenticate").orElseThrow()).startsWith("Basic ");
         }
-        var csrfFailure = send(request(idPath, REQUESTER).header("Content-Type", "application/json")
-                .method("PATCH", HttpRequest.BodyPublishers.ofString("{\"read\":true}")).build());
-        assertThat(csrfFailure.statusCode()).isEqualTo(403);
-        assertThat(json.readTree(csrfFailure.body()).get("code").asString()).isEqualTo("CSRF_INVALID");
         assertPage(inbox(REQUESTER), 0, 20, 0, 0, false);
         for (var paging : Map.of("page=-1", "page", "page=no", "page", "size=0", "size",
                 "size=101", "size", "size=no", "size").entrySet()) {
@@ -466,11 +462,7 @@ class NotificationsApiIntegrationTest {
     }
 
     private HttpRequest write(String method, String path, String auth, String mediaType, String body) {
-        var csrf = send(request("/api/v1/csrf", auth).GET().build());
-        var token = json.readTree(csrf.body());
-        String cookie = csrf.headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
-        return request(path, auth).header("Content-Type", mediaType).header("Cookie", cookie)
-                .header(token.get("headerName").asString(), token.get("token").asString())
+        return request(path, auth).header("Content-Type", mediaType)
                 .method(method, HttpRequest.BodyPublishers.ofString(body)).build();
     }
 

@@ -58,7 +58,7 @@ class CatalogueApiIntegrationTest {
 
     @ParameterizedTest
     @CsvSource({"requester, requester-demo", "approver, approver-demo", "approver2, approver2-demo"})
-    void bothRolesReadTheSameCatalogueAndObtainAWriteToken(String username, String password) throws Exception {
+    void bothRolesReadTheSameCatalogueAndCanWriteWithBasicAuth(String username, String password) throws Exception {
         var authorization = basic(username, password);
         var categoriesResponse = send(request("/api/v1/categories").header("Authorization", authorization).GET());
         assertThat(categoriesResponse.statusCode()).isEqualTo(200);
@@ -83,32 +83,12 @@ class CatalogueApiIntegrationTest {
                 ]
                 """.formatted(EQUIPMENT_ID, OPERATIONS_ID, TECHNOLOGY_ID, ENGINEERING_ID, OPERATIONS_ID)));
 
-        var csrfResponse = send(request("/api/v1/csrf").header("Authorization", authorization)
-                .header(PORTAL_HEADER, "1").GET());
-        assertThat(csrfResponse.statusCode()).isEqualTo(200);
-        assertNoStore(csrfResponse);
-        var payload = json.readTree(csrfResponse.body());
-        assertThat(payload.size()).isEqualTo(2);
-        var token = payload.get("token").asString();
-        var headerName = payload.get("headerName").asString();
-        assertThat(token).isNotBlank();
-        assertThat(headerName).isEqualTo("X-XSRF-TOKEN");
-        var cookie = csrfResponse.headers().firstValue("Set-Cookie").orElseThrow();
-        assertThat(cookie).startsWith("XSRF-TOKEN=").contains("Path=/", "HttpOnly");
-
-        var testWrite = request("/api/v1/test-write").header("Authorization", authorization);
-        var cookiePair = cookie.split(";", 2)[0];
-        assertThat(token).isNotEqualTo(cookiePair.substring("XSRF-TOKEN=".length()));
-
-        assertCsrfRejected(send(testWrite.copy().header("Cookie", cookiePair).POST(HttpRequest.BodyPublishers.noBody())));
-        assertCsrfRejected(send(testWrite.copy().header(headerName, token).POST(HttpRequest.BodyPublishers.noBody())));
-        assertCsrfRejected(send(testWrite.copy().header(PORTAL_HEADER, "1")
-                .header("Cookie", cookiePair).header(headerName, "invalid")
-                .POST(HttpRequest.BodyPublishers.noBody())));
-
-        var validWrite = send(testWrite.header("Cookie", cookiePair).header(headerName, token)
+        var validWrite = send(request("/api/v1/test-write").header("Authorization", authorization)
                 .POST(HttpRequest.BodyPublishers.noBody()));
         assertThat(validWrite.statusCode()).isEqualTo(204);
+        assertThat(validWrite.headers().firstValue("Set-Cookie")).isEmpty();
+        assertThat(send(request("/api/v1/csrf").header("Authorization", authorization).GET()).statusCode())
+                .isEqualTo(404);
     }
 
     @ParameterizedTest
@@ -137,7 +117,6 @@ class CatalogueApiIntegrationTest {
         assertBasicChallenge(send(request("/api/v1/me").header(PORTAL_HEADER, "0")
                 .header("Authorization", basic("requester", "incorrect")).GET()));
         assertBasicChallenge(send(request("/api/v1/categories").GET()));
-        assertBasicChallenge(send(request("/api/v1/csrf").GET()));
         assertBasicChallenge(send(request("/api/v1/test-write").POST(HttpRequest.BodyPublishers.noBody())));
         assertBasicChallenge(send(request("/api/v1/categories")
                 .header("Authorization", basic("requester", "incorrect")).GET()));
@@ -176,12 +155,6 @@ class CatalogueApiIntegrationTest {
 
     private HttpResponse<String> send(HttpRequest.Builder request) throws Exception {
         return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
-    }
-
-    private void assertCsrfRejected(HttpResponse<String> response) throws Exception {
-        assertThat(response.statusCode()).isEqualTo(403);
-        assertThat(json.readTree(response.body()).get("code").asString()).isEqualTo("CSRF_INVALID");
-        assertNoStore(response);
     }
 
     private void assertPortalUnauthorized(HttpResponse<String> response) {

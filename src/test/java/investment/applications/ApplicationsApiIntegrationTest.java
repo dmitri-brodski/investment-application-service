@@ -600,30 +600,21 @@ class ApplicationsApiIntegrationTest {
     }
 
     @Test
-    void enforcesBasicRoleAndCsrfAndPreservesMvcProtocolResponses() throws Exception {
+    void enforcesBasicAuthAndRoleAndPreservesMvcProtocolResponses() throws Exception {
         String body = body("Security check", "1", "EUR", EQUIPMENT, OPERATIONS);
         assertBasicChallenge(send(request(PATH)
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body))));
         assertBasicChallenge(get(PATH, basic("requester", "incorrect")));
         assertBasicChallenge(send(request(PATH).GET()));
 
-        var token = token(REQUESTER);
-        assertCode(send(writeRequest(REQUESTER, body, "application/json").header("Cookie", token.cookie())),
-                403, "CSRF_INVALID");
-        assertCode(send(writeRequest(REQUESTER, body, "application/json").header(token.header(), token.value())),
-                403, "CSRF_INVALID");
-        assertCode(send(writeRequest(REQUESTER, body, "application/json").header("Cookie", token.cookie())
-                .header(token.header(), "invalid")), 403, "CSRF_INVALID");
         assertCode(submit(APPROVER, body), 403, "FORBIDDEN");
 
-        var unsupportedContent = send(writeRequest(REQUESTER, body, "text/plain").header("Cookie", token.cookie())
-                .header(token.header(), token.value()));
+        var unsupportedContent = send(writeRequest(REQUESTER, body, "text/plain"));
         assertThat(unsupportedContent.statusCode()).isEqualTo(415);
         var unsupportedResponse = send(request(PATH).header("Authorization", REQUESTER)
                 .header("Accept", "text/plain").GET());
         assertThat(unsupportedResponse.statusCode()).isEqualTo(406);
-        var unsupportedMethod = send(request(PATH).header("Authorization", REQUESTER).header("Cookie", token.cookie())
-                .header(token.header(), token.value()).DELETE());
+        var unsupportedMethod = send(request(PATH).header("Authorization", REQUESTER).DELETE());
         assertThat(unsupportedMethod.statusCode()).isEqualTo(405);
         assertThat(unsupportedMethod.headers().firstValue("Allow")).hasValueSatisfying(
                 allow -> assertThat(allow).contains("GET", "POST"));
@@ -1129,7 +1120,7 @@ class ApplicationsApiIntegrationTest {
     }
 
     @Test
-    void enforcesDecisionAuthenticationRoleCsrfAndValidation() throws Exception {
+    void enforcesDecisionAuthenticationRoleAndValidation() throws Exception {
         UUID id = submitForVotes("1000.00");
         String path = PATH + "/" + id + "/decisions";
         String approve = "{\"outcome\":\"APPROVE\"}";
@@ -1137,8 +1128,6 @@ class ApplicationsApiIntegrationTest {
                 .POST(HttpRequest.BodyPublishers.ofString(approve))));
         assertCode(vote(id, REQUESTER, approve), 403, "FORBIDDEN");
         assertCode(vote(id, REQUESTER, "{"), 403, "FORBIDDEN");
-        assertCode(send(request(path).header("Authorization", APPROVER).header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(approve))), 403, "CSRF_INVALID");
         assertCode(vote(UUID.randomUUID(), APPROVER, approve), 404, "APPLICATION_UNAVAILABLE");
         assertValidation(client.send(voteRequest("invalid", APPROVER, approve), HttpResponse.BodyHandlers.ofString()),
                 "id");
@@ -1146,12 +1135,7 @@ class ApplicationsApiIntegrationTest {
         assertValidation(vote(id, APPROVER, "{\"outcome\":0}"), "outcome");
         assertValidation(vote(id, APPROVER, "{\"outcome\":\"APPROVE\",\"comment\":3}"), "comment");
         assertValidation(vote(id, APPROVER, "{\"comment\":\"invalid\\u0000text\"}"), "outcome", "comment");
-        var token = token(APPROVER);
-        assertCode(send(request(path).header("Authorization", APPROVER).header("Content-Type", "application/json")
-                .header("Cookie", token.cookie()).header(token.header(), "invalid")
-                .POST(HttpRequest.BodyPublishers.ofString(approve))), 403, "CSRF_INVALID");
         assertThat(send(request(path).header("Authorization", APPROVER).header("Content-Type", "text/plain")
-                .header("Cookie", token.cookie()).header(token.header(), token.value())
                 .POST(HttpRequest.BodyPublishers.ofString(approve))).statusCode()).isEqualTo(415);
         assertThat(finalizationCount(id)).isZero();
         assertThat(decisionCount(id)).isZero();
@@ -1167,11 +1151,9 @@ class ApplicationsApiIntegrationTest {
         return client.send(voteRequest(id.toString(), authorization, body), HttpResponse.BodyHandlers.ofString());
     }
 
-    private HttpRequest voteRequest(String id, String authorization, String body) throws Exception {
-        var token = token(authorization);
+    private HttpRequest voteRequest(String id, String authorization, String body) {
         return request(PATH + "/" + id + "/decisions").header("Authorization", authorization)
-                .header("Content-Type", "application/json").header("Cookie", token.cookie())
-                .header(token.header(), token.value()).POST(HttpRequest.BodyPublishers.ofString(body)).build();
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build();
     }
 
     private JsonNode assertDecision(HttpResponse<String> response, int httpStatus, String outcome, Instant recordedAt) {
@@ -1316,9 +1298,7 @@ class ApplicationsApiIntegrationTest {
     }
 
     private HttpResponse<String> submit(String authorization, String body) throws Exception {
-        var token = token(authorization);
-        return send(writeRequest(authorization, body, "application/json")
-                .header("Cookie", token.cookie()).header(token.header(), token.value()));
+        return send(writeRequest(authorization, body, "application/json"));
     }
 
     private String submitId(String title, UUID category, UUID costCenter) throws Exception {
@@ -1330,14 +1310,6 @@ class ApplicationsApiIntegrationTest {
     private HttpRequest.Builder writeRequest(String authorization, String body, String contentType) {
         return request(PATH).header("Authorization", authorization).header("Content-Type", contentType)
                 .POST(HttpRequest.BodyPublishers.ofString(body));
-    }
-
-    private CsrfToken token(String authorization) throws Exception {
-        var response = get("/api/v1/csrf", authorization);
-        assertThat(response.statusCode()).isEqualTo(200);
-        var token = json.readTree(response.body());
-        var cookie = response.headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
-        return new CsrfToken(cookie, token.get("headerName").asString(), token.get("token").asString());
     }
 
     private static String body(String title, String amount, String currency, UUID category, UUID costCenter) {
@@ -1456,6 +1428,4 @@ class ApplicationsApiIntegrationTest {
             return now;
         }
     }
-
-    private record CsrfToken(String cookie, String header, String value) {}
 }
