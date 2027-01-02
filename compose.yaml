@@ -25,6 +25,8 @@ services:
 
   postgres:
     image: postgres:17.2
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-investment}
       POSTGRES_USER: ${POSTGRES_USER:-investment}

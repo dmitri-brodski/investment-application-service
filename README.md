@@ -22,6 +22,8 @@ From the repository root, run `docker compose up --build -d` to start the portal
 
 If a default port is already in use, set a different port in the terminal when you start Compose. For example, run `WEB_PORT=8082 docker compose up --build -d` from the repository root and open the [portal on port 8082](http://127.0.0.1:8082/). Use `APP_PORT` in the same way to change the port for direct backend access, including Swagger UI.
 
+`jdbc:postgresql://127.0.0.1:5432/investment`
+
 #### Demo accounts
 
 | Role | Username | Password |
